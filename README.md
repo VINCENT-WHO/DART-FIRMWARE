@@ -9,7 +9,7 @@
 | 芯片 | 版本 | 职责 |
 | --- | --- | --- |
 | STM32F103C8T6 | 2.1.0-normal / 2.1.0-debug | 正常模式持续PWM和BMI088采样发送；独立调试固件支持手动测试；转发电脑命令 |
-| STM32H750VBT6 | 2.4.1-green-ekf | OV5640采集320×240图像；ROI绿灯检测及六维EKF记录；JPEG/TF记录；兼容F103常时IMU数据流 |
+| STM32H750VBT6 | 2.4.2-green-ekf | OV5640固定约3 ms曝光、1x增益；ROI绿灯检测及六维EKF记录；JPEG/TF记录；兼容F103常时IMU数据流 |
 
 一次记录的流程：
 
@@ -60,7 +60,7 @@ cmake --preset dart
 cmake --build --preset dart
 ```
 
-使用上述预设时产物在 `build/native/`；本次普通固件验证产物在 `build/f103-dual-mode/`，调试F103在 `build/f103-debug-mode/`，以各目录manifest为准：
+使用上述预设时产物在 `build/native/`；当前1x增益H750验证产物在 `build/fixed-gain-1x/`，F103普通固件在 `build/f103-dual-mode/`，调试F103在 `build/f103-debug-mode/`，以各目录manifest为准：
 
 | 芯片 | 文件 | 大小 | Flash 上限 |
 | --- | --- | ---: | ---: |

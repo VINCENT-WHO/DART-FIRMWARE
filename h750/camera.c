@@ -46,7 +46,7 @@ int camera_configure(void){
     e|=wr(0x460B,0x37);e|=wr(0x460C,0x22);e|=wr(0x3824,4);e|=wr(0x4740,0x23);
     e|=pair(0x4602,320);e|=pair(0x4604,240);
     e|=wr(0x4001,2);e|=wr(0x4004,2);e|=change(0x3A00,4,0);
-    /* AEC关闭并写入固定快门，保留AGC；防频闪配置不再用于决定快门时长。 */
+    /* AEC/AGC关闭，固定约3ms快门和1x增益；防频闪配置不再决定快门时长。 */
     const unsigned band_50_lines=507, band_60_lines=423;
     e|=pair(0x3A02,DART_CAMERA_EXPOSURE_LINES);e|=pair(0x3A14,DART_CAMERA_EXPOSURE_LINES);
     e|=pair(0x3A08,band_50_lines);e|=pair(0x3A0A,band_60_lines);

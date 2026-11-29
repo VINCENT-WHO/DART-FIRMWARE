@@ -23,7 +23,7 @@
 #include <string.h>
 #include <stdarg.h>
 
-#define DART_RECORDING_VERSION "2.4.1-green-ekf"
+#define DART_RECORDING_VERSION "2.4.2-green-ekf"
 
 extern int board_clock_start(void);
 extern int board_storage_start(void);
@@ -475,11 +475,12 @@ static void write_profile_info(FIL *info)
         if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info, text, (UINT)n) != FR_OK) failed = 1;
     }
     n = snprintf(text, sizeof(text),
-        "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；寄存器回读通过=%lu；增益自动。\r\n"
+        "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
         "RGB识别：G>=%u；2G-R-B>=%u；绿色连通域像素数=%u..%u；搜索域内选最大区域。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，每侧至少扩展%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
         (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
         (unsigned long)DART_CAMERA_EXPOSURE_NS,(unsigned long)camera_exposure_verified,
+        (unsigned long)DART_CAMERA_GAIN_RAW,
         DART_DET_G_MIN,2*DART_DET_GREEN_EXCESS_MIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
         (unsigned)DART_DET_ROI_MIN_PADDING);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
@@ -706,9 +707,10 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
         "FILTER EKF6 K=first_area s=relative timestamp=capture log=FILTER.CSV");
     if (camera_mode) {
         char config[72];
-        snprintf(config,sizeof(config),"EXP us=%lu lines=%lu raw=%lu verify=%lu gain=auto",
+        snprintf(config,sizeof(config),"EXP us=%lu lines=%lu raw=%lu verify=%lu gain_q4=%lu",
             (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
-            (unsigned long)DART_CAMERA_EXPOSURE_RAW,(unsigned long)camera_exposure_verified);
+            (unsigned long)DART_CAMERA_EXPOSURE_RAW,(unsigned long)camera_exposure_verified,
+            (unsigned long)DART_CAMERA_GAIN_RAW);
         log_event(config);
         snprintf(config,sizeof(config),"RGB g=%u excess=%u area=%u..%u largest roi=1.5 pad=%u",
             DART_DET_G_MIN,DART_DET_GREEN_EXCESS_MIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
