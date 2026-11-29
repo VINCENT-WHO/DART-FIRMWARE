@@ -154,15 +154,10 @@ void green_annotate(uint8_t *yuv422, const dart_detection *det,
     /* 显示实际目标包围盒；1.5倍搜索框用于下一帧检测，不画入识别输入。 */
     draw_box(yuv422, det->box_x, det->box_y, det->box_w, det->box_h, YEL_Y);
 
-    /* 红色十字（臂长 11）与中心实心点（半径 2）。 */
-    for (int d = -5; d <= 5; d++) {
-        set_pixel(yuv422, cx + d, cy, RED_Y);
-        set_pixel(yuv422, cx, cy + d, RED_Y);
-    }
-    for (int dy = -2; dy <= 2; dy++)
-        for (int dx = -2; dx <= 2; dx++)
-            if (dx * dx + dy * dy <= 5)
-                set_pixel(yuv422, cx + dx, cy + dy, RED_Y);
+    /* 中心红点（3x3）：只标记质心；包围盒与坐标文本保持不变。 */
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            set_pixel(yuv422, cx + dx, cy + dy, RED_Y);
 
     /* 坐标文本 "(x.x, y.y)"：位于矩形上方，随边界收紧防止出画。Q16 质心四舍
      * 五入到 0.1 像素（单位：像素）。 */

@@ -9,8 +9,10 @@
 #define DART_DET_G_MIN 140
 #define DART_DET_GREEN_EXCESS_MIN 20  /* G-(R+B)/2 >= 20 */
 #define DART_DET_MEDIAN_KERNEL 3
-/* 面积为滤波后8连通域的绿色像素数，不含白色孔洞。 */
-#define DART_DET_AREA_MIN 40u
+/* 面积为滤波后8连通域的绿色像素数，不含白色孔洞。
+ * 实测：6×增益下近距离光斑 23~26 px²，噪声连通域最大 16 px²，
+ * 因此门槛取 20——挡噪声并保留最小光斑；远距离更小的光斑需配合 ROI/EKF。 */
+#define DART_DET_AREA_MIN 20u
 #define DART_DET_AREA_MAX (DART_DET_PIXELS * 8u / 100u)
 /* ROI每侧至少扩展10像素；更大目标仍按原尺寸1/4扩展，最后裁到图像边界。 */
 #define DART_DET_ROI_MIN_PADDING 10

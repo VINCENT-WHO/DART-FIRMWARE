@@ -18,6 +18,16 @@ typedef enum { F103_MODE_NORMAL = 0, F103_MODE_DEBUG = 1 } f103_mode;
 #error "DART_F103_DEBUG_MODE must be 0 or 1"
 #endif
 enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
+/* 四路舵机中点（零位）脉宽，单位 µs，由逐路实测确定。
+ * 标定关系：每 75 µs 约 5°，即 15 µs/°（按度数给舵偏时用这个换算）。
+ * 修改这四个值后必须重新编译并烧录控制板；正常模式上电即锁定到这四个值。 */
+#define F103_NEUTRAL_US_1 1450u
+#define F103_NEUTRAL_US_2 1500u
+#define F103_NEUTRAL_US_3 1400u
+#define F103_NEUTRAL_US_4 1400u
+static const uint32_t f103_neutral_us[4] = {
+    F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
+};
 typedef struct {
     f103_mode mode;
     unsigned pwm_requested, imu_requested, watching;
@@ -29,7 +39,7 @@ static inline void f103_control_init(f103_control *c, f103_mode mode)
     memset(c, 0, sizeof(*c));
     c->mode = mode;
     c->pwm_requested = c->imu_requested = c->watching = mode == F103_MODE_NORMAL;
-    for (unsigned i = 0; i < 4; ++i) c->pulses[i] = 1500;
+    for (unsigned i = 0; i < 4; ++i) c->pulses[i] = f103_neutral_us[i];
 }
 static inline int f103_control_pwm(f103_control *c, unsigned on, uint32_t now)
 {
