@@ -134,8 +134,43 @@ static void build_green_mask(const uint8_t *frame, const detection_region *roi)
             g = g < 0 ? 0 : (g > 255 ? 255 : g);
             b = b < 0 ? 0 : (b > 255 ? 255 : b);
             green_mask[i + k] = (g >= DART_DET_G_MIN &&
-                2 * g - r - b >= 2 * DART_DET_GREEN_EXCESS_MIN) ? 255 : 0;
+                2 * g - r - b >= 2 * DART_DET_GREEN_EXCESS_MIN) ? 255 :
+                ((y >= DART_DET_WHITE_Y_MIN &&
+                  cb <= DART_DET_WHITE_CHROMA_MAX && cb >= -DART_DET_WHITE_CHROMA_MAX &&
+                  cr <= DART_DET_WHITE_CHROMA_MAX && cr >= -DART_DET_WHITE_CHROMA_MAX)
+                 ? DART_DET_WHITE_MARK : 0);
         }
+    }
+}
+
+/* 把与绿色像素相邻的"白色候选"并入绿色连通域（4邻域，限定迭代层数）。
+ * 中心过曝的光斑因此恢复为完整圆斑，面积不再只剩一圈绿边。 */
+static void absorb_white(uint8_t *mask, const detection_region *roi)
+{
+    int x0 = roi->x0 > 0 ? roi->x0 - 1 : 0;
+    int x1 = roi->x1 < W ? roi->x1 + 1 : W;
+    int y0 = roi->y0 > 0 ? roi->y0 - 1 : 0;
+    int y1 = roi->y1 < H ? roi->y1 + 1 : H;
+    for (int pass = 0; pass < DART_DET_WHITE_PASSES; ++pass) {
+        int changed = 0;
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                int i = y * W + x;
+                if (mask[i] != DART_DET_WHITE_MARK) continue;
+                int green = (x > 0 && mask[i - 1] == 255) ||
+                            (x + 1 < W && mask[i + 1] == 255) ||
+                            (y > 0 && mask[i - W] == 255) ||
+                            (y + 1 < H && mask[i + W] == 255);
+                if (green) { mask[i] = 255; changed = 1; }
+            }
+        }
+        if (!changed) break;
+    }
+    /* 未被并入的白色候选一律清为背景，中值滤波只接受二值掩膜。 */
+    for (int y = y0; y < y1; ++y) {
+        uint8_t *row = mask + y * W;
+        for (int x = x0; x < x1; ++x)
+            if (row[x] == DART_DET_WHITE_MARK) row[x] = 0;
     }
 }
 
@@ -194,12 +229,54 @@ static void timing_next(detection_clock *clock, unsigned stage)
     clock->timing->stage_us[clock->stage] += now - clock->last;
     clock->last = now; clock->stage = stage;
 }
+/* 峰值信噪比补充判据（仅在面积不足 AREA_MIN 时调用）。
+ * 峰值取包围盒内最大 G；背景取包围盒外扩 RING 像素但不含包围盒的环带，
+ * 统计均值与标准差。只在少量小候选上执行，计算量与逐帧全图无关。 */
+static int pixel_g(const uint8_t *frame, int x, int y)
+{
+    int i = y * W + x;
+    const uint8_t *p = frame + (i & ~1) * 2;
+    int cb = (int)p[DART_DET_C_UV_SWAP ? 3 : 1] - 128;
+    int cr = (int)p[DART_DET_C_UV_SWAP ? 1 : 3] - 128;
+    int dg = (22554 * cb + 46802 * cr + 32768) >> 16;
+    int g = p[(i & 1) * 2] - dg;
+    return g < 0 ? 0 : (g > 255 ? 255 : g);
+}
+static int snr_accept(const uint8_t *frame, int bx, int by, int bw, int bh)
+{
+    int x0 = bx - DART_DET_SNR_RING, y0 = by - DART_DET_SNR_RING;
+    int x1 = bx + bw + DART_DET_SNR_RING, y1 = by + bh + DART_DET_SNR_RING;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > W) x1 = W;
+    if (y1 > H) y1 = H;
+    int peak = 0;
+    for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) {
+        int g = pixel_g(frame, x, y);
+        if (g > peak) peak = g;
+    }
+    int64_t sum = 0, sum2 = 0;
+    uint32_t n = 0;
+    for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+        if (x >= bx && x < bx + bw && y >= by && y < by + bh) continue;
+        int g = pixel_g(frame, x, y);
+        sum += g; sum2 += (int64_t)g * g; n++;
+    }
+    if (!n || !peak) return 0;
+    int bg = (int)(sum / n);
+    int64_t var = sum2 / n - (int64_t)bg * bg;
+    int sigma = var > 0 ? (int)(sqrtf((float)var) + 0.5f) : 0;
+    if (sigma < DART_DET_SNR_SIGMA_FLOOR) sigma = DART_DET_SNR_SIGMA_FLOOR;
+    int contrast = peak - bg;
+    return contrast >= DART_DET_SNR_DELTA && contrast >= DART_DET_SNR_K * sigma;
+}
 static void detect_region(const uint8_t *frame, dart_detection *out,
                            const detection_region *roi, detection_clock *clock)
 {
     memset(out, 0, sizeof(*out));
     timing_next(clock, DET_TIME_MASKS);
     build_green_mask(frame, roi);
+    absorb_white(green_mask, roi);
     timing_next(clock, DET_TIME_MEDIAN_GREEN);
     if (region_is_full(roi)) median3(green_mask, med_rows_a);
     else median3_region(green_mask, med_rows_a, roi);
@@ -211,7 +288,10 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         int bx, by, bw, bh; int64_t sx, sy;
         uint32_t pixels = flood_component(x, y, &bx, &by, &bw, &bh, &sx, &sy, roi);
         timing_next(clock, DET_TIME_AREA);
-        if (pixels < DART_DET_AREA_MIN || pixels > DART_DET_AREA_MAX) goto candidate_done;
+        if (pixels > DART_DET_AREA_MAX) goto candidate_done;
+        /* 面积达标的候选直接通过（与原算法一致）；面积不足时改看峰值信噪比，
+         * 只有相对局部背景足够突出才接受，避免把远距离小光斑全部丢掉。 */
+        if (pixels < DART_DET_AREA_MIN && !snr_accept(frame, bx, by, bw, bh)) goto candidate_done;
         timing_next(clock, DET_TIME_SCORE);
         if (pixels <= best_area) goto candidate_done;
         best_area = pixels;

@@ -13,6 +13,21 @@
  * 实测：6×增益下近距离光斑 23~26 px²，噪声连通域最大 16 px²，
  * 因此门槛取 20——挡噪声并保留最小光斑；远距离更小的光斑需配合 ROI/EKF。 */
 #define DART_DET_AREA_MIN 20u
+/* 峰值信噪比补充判据：面积不足 AREA_MIN 的候选，如果相对局部背景
+ * 的峰值对比度足够大，也允许通过（用于远距离小光斑）。
+ * 对比度 = 包围盒内最大 G - 环带背景均值；sigma 为环带标准差，下限 4。
+ * 判据：对比度 >= DELTA 且 对比度 >= K*sigma。 */
+#define DART_DET_SNR_K 5
+#define DART_DET_SNR_DELTA 25
+#define DART_DET_SNR_SIGMA_FLOOR 4
+#define DART_DET_SNR_RING 6
+/* 白芯并入：中心过曝成白色时（R≈G≈B≈255）绿色判据只剩一圈细边，面积忽大忽小。
+ * 把"亮度高、色度接近中性、且与绿色像素相邻"的像素并回绿色连通域，
+ * 使面积恢复为整个光斑。只影响面积，不改变绿色阈值本身。 */
+#define DART_DET_WHITE_Y_MIN 200
+#define DART_DET_WHITE_CHROMA_MAX 24   /* |Cb-128| 与 |Cr-128| 都 <= 该值 */
+#define DART_DET_WHITE_PASSES 4        /* 最多向外扩展的像素层数，防止无限吞并 */
+#define DART_DET_WHITE_MARK 128u       /* 掩膜内的"白色候选"标记 */
 #define DART_DET_AREA_MAX (DART_DET_PIXELS * 8u / 100u)
 /* ROI每侧至少扩展10像素；更大目标仍按原尺寸1/4扩展，最后裁到图像边界。 */
 #define DART_DET_ROI_MIN_PADDING 10
