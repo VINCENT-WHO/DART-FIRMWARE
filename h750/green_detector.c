@@ -270,6 +270,36 @@ static int snr_accept(const uint8_t *frame, int bx, int by, int bw, int bh)
     int contrast = peak - bg;
     return contrast >= DART_DET_SNR_DELTA && contrast >= DART_DET_SNR_K * sigma;
 }
+/* 中值前的峰值判据：在原始掩膜上找面积 SMALL_AREA_MIN~AREA_MIN-1 的连通域，
+ * 峰值相对环带背景足够突出时作为兜底候选。只在中值流程未检出时调用，
+ * 此时掩膜已无用，可直接被洪泛消耗，不需要备份或恢复。 */
+static int small_scan(const uint8_t *frame, const detection_region *roi, dart_detection *out)
+{
+    memset(out, 0, sizeof(*out));
+    memset(deferred, 0, sizeof(deferred));
+    uint32_t best_area = 0;
+    for (int y = roi->y0; y < roi->y1; ++y) for (int x = roi->x0; x < roi->x1; ++x) {
+        if (!green_mask[y * W + x]) continue;
+        int bx, by, bw, bh;
+        int64_t sx, sy;
+        uint32_t pixels = flood_component(x, y, &bx, &by, &bw, &bh, &sx, &sy, roi);
+        if (pixels < DART_DET_SMALL_AREA_MIN || pixels >= DART_DET_AREA_MIN) continue;
+        if (!snr_accept(frame, bx, by, bw, bh)) continue;
+        if (pixels <= best_area) continue;
+        best_area = pixels;
+        out->found = 1;
+        out->center_x_q16 = (int32_t)((sx << 16) / pixels);
+        out->center_y_q16 = (int32_t)((sy << 16) / pixels);
+        out->box_x = bx; out->box_y = by; out->box_w = bw; out->box_h = bh;
+        out->area_q8 = (int32_t)(pixels * 256u);
+        out->score_x10000 = (int32_t)(pixels * 10000u);
+        int cx = out->center_x_q16 >> 16, cy = out->center_y_q16 >> 16;
+        int dx = cx - bx > bx + bw - 1 - cx ? cx - bx : bx + bw - 1 - cx;
+        int dy = cy - by > by + bh - 1 - cy ? cy - by : by + bh - 1 - cy;
+        out->radius = (int)sqrtf((float)(dx * dx + dy * dy)) + 4;
+    }
+    return out->found;
+}
 static void detect_region(const uint8_t *frame, dart_detection *out,
                            const detection_region *roi, detection_clock *clock)
 {
@@ -307,6 +337,15 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         int dy = cy - by > by + bh - 1 - cy ? cy - by : by + bh - 1 - cy;
         out->radius = (int)sqrtf((float)(dx * dx + dy * dy)) + 4;
 candidate_done:
+        timing_next(clock, DET_TIME_SCAN);
+    }
+    if (!out->found) {
+        /* 正常流程（含中值）没有结果时，回到中值前的原始掩膜再找一次小目标。
+         * 只影响未检出帧，且不修改中值、面积判定与后续 EKF 逻辑。 */
+        timing_next(clock, DET_TIME_MASKS);
+        build_green_mask(frame, roi);
+        absorb_white(green_mask, roi);
+        small_scan(frame, roi, out);
         timing_next(clock, DET_TIME_SCAN);
     }
 }
