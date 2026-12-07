@@ -4,7 +4,7 @@
 #include "protocol.h"
 
 /* BMI088 仍使用已经验证的 ±24g 量程；阈值以毫 g 表示，便于修改。 */
-#define DART_AUTO_THRESHOLD_MG 2000u
+#define DART_AUTO_THRESHOLD_MG 1500u
 #define DART_AUTO_HOLD_US 20000u
 #define DART_AUTO_DURATION_US 10000000u
 #define DART_AUTO_PRE_SAMPLES 200u
