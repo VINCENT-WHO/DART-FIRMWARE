@@ -18,16 +18,42 @@ typedef enum { F103_MODE_NORMAL = 0, F103_MODE_DEBUG = 1 } f103_mode;
 #error "DART_F103_DEBUG_MODE must be 0 or 1"
 #endif
 enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
-/* 四路舵机中点（零位）脉宽，单位 µs，由逐路实测确定。
+/* 四路舵机中点（零位）脉宽，单位 µs，由逐路实测确定（本轮标定结果）。
  * 标定关系：每 75 µs 约 5°，即 15 µs/°（按度数给舵偏时用这个换算）。
  * 修改这四个值后必须重新编译并烧录控制板；正常模式上电即锁定到这四个值。 */
-#define F103_NEUTRAL_US_1 1450u
-#define F103_NEUTRAL_US_2 1500u
-#define F103_NEUTRAL_US_3 1400u
-#define F103_NEUTRAL_US_4 1400u
+#define F103_NEUTRAL_US_1 1540u    /* 1号中立点（已定标） */
+#define F103_NEUTRAL_US_2 1400u    /* 2号中立点（已定标） */
+#define F103_NEUTRAL_US_3 1400u    /* 3号中立点（已定标） */
+#define F103_NEUTRAL_US_4 1580u    /* 4号中立点（已定标） */
 static const uint32_t f103_neutral_us[4] = {
     F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
 };
+/* 滚转角速度闭环（PD + 弱积分）：
+ *   u = kp·ωx + kd·(dωx/dt) + Ki·∫ωx dt，四路同向偏置。
+ *   D 项用"低通差分"估计角加速度；积分只用来消常值偏置，所以取小值。
+ *   单位：kp µs/(°/s)（Q4），kd µs/(°/s²)（Q8），Ki µs/度（Q8）。 */
+#define F103_ROLL_ENABLE 1        /* 1=启用滚转速率闭环，0=四路锁中立 */
+#define F103_ROLL_KP_Q4 96        /* 6.0 µs/(°/s) */
+#define F103_ROLL_KD_Q8 13        /* 0.05 µs/(°/s²) */
+#define F103_ROLL_KI_Q8 1792      /* 7.0 µs/度（与 REC00182 一致） */
+#define F103_ROLL_LIMIT_US 225    /* 单路最大偏置 15° */
+#define F103_ROLL_INT_LIMIT 150000 /* 积分累积限 ±15°（约 ±30 µs） */
+#define F103_ROLL_INT_DELAY_MS 200 /* 触发后 200ms 才投入积分 */
+#define F103_ROLL_SIGN 1
+#define F103_ROLL_LPF_SHIFT 3     /* 速率一阶低通，时间常数约 8 ms */
+#define F103_ROLL_DIFF_SHIFT 4    /* 微分用慢低通，时间常数 2^4 = 16 ms */
+#define F103_ROLL_ACC_SHIFT 2     /* 加速度再平滑，约 4 ms */
+#define F103_ROLL_ACC_LIMIT 3000  /* 加速度限幅 °/s² */
+/* 比例导引：H750 发来四路偏置后直接驱动舵面；超时自动回到滚转环。 */
+#define F103_GUIDE_ENABLE 1
+#define F103_GUIDE_TIMEOUT_US 100000u
+#define F103_GUIDE_MAX_US 225
+/* 内环 P：δ_us = K · (ω_ref − ω)，K = 0.3°/°/s × 15µs/° = 4.5 µs/(°/s)，
+ * 即 0.45 µs 每 0.1°/s；Q8 定点。斜率限制 3 µs/ms（20ms 内 60 µs）。 */
+#define F103_GUIDE_K_US_Q8 115
+#define F103_GUIDE_SLEW_US 3
+#define F103_GUIDE_SIGN_PITCH 1
+#define F103_GUIDE_SIGN_YAW 1
 typedef struct {
     f103_mode mode;
     unsigned pwm_requested, imu_requested, watching;

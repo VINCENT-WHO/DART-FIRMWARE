@@ -20,6 +20,25 @@ static volatile uint8_t last_rx[32];
 static volatile unsigned sampling;
 static unsigned accel_ok,gyro_ok,accel_id,gyro_id,pwm_on;
 static f103_control control;
+#if F103_ROLL_ENABLE
+/* 滚转速率闭环（PD）：u = kp·ωx + kd·dωx/dt，四路同向偏置。
+ * D 项用低通差分估计角加速度：慢低通与快低通之差除以时间常数，
+ * 再做一次平滑。触发前四路保持中立。 */
+static int32_t roll_kp_q4=F103_ROLL_KP_Q4, roll_kd_q8=F103_ROLL_KD_Q8,
+               roll_ki_q8=F103_ROLL_KI_Q8,
+               roll_limit=F103_ROLL_LIMIT_US, roll_sign=F103_ROLL_SIGN;
+static volatile int32_t roll_lp, roll_offset, roll_slow, roll_acc, roll_integ;
+static volatile unsigned roll_armed, roll_above, roll_since_arm;
+#endif
+#if F103_GUIDE_ENABLE
+/* 比例导引：H750 每 20ms 下发一次俯仰/偏航角速度指令（0.1°/s），
+ * 内环在这里用陀螺以 1kHz 闭环，再混控成四路偏置。 */
+static volatile int16_t guide_w[2];
+static volatile uint32_t guide_us;
+static volatile unsigned guide_on;
+static int32_t guide_out[4];
+static unsigned guide_prev_active;
+#endif
 static uint32_t led_state,led_received;
 static dart_parser parser;
 static uint32_t msg_seq;
@@ -112,6 +131,90 @@ void TIM3_IRQHandler(void){
     if(gyro_ok){uint8_t fresh=reg(GYR_CS,0x0A);imu_read(GYR_CS,2,b,6);for(unsigned i=0;i<3;i++)s.gyro[i]=s16(b+i*2);s.flags|=IMU_GYRO_VALID;if(fresh&128)s.flags|=IMU_GYRO_FRESH;}
     if(accel_ok){uint8_t fresh=reg(ACC_CS,3);imu_read(ACC_CS,0x12,b,9);for(unsigned i=0;i<3;i++)s.accel[i]=s16(b+i*2);s.accel_sensor_time=b[6]|((uint32_t)b[7]<<8)|((uint32_t)b[8]<<16);s.flags|=IMU_ACCEL_VALID;if(fresh&128)s.flags|=IMU_ACCEL_FRESH;}
     if(before!=spi_errors){s.flags=IMU_SPI_ERROR;}
+    /* 比例导引优先：收到 H750 的偏置就按偏置驱动四路，超时才回滚转环。 */
+#if F103_GUIDE_ENABLE
+    unsigned guide_now = guide_on && (uint32_t)(micros() - guide_us) < F103_GUIDE_TIMEOUT_US;
+#else
+    unsigned guide_now = 0;
+#endif
+    if(guide_now){
+        /* 内环 P（1 kHz）：速率误差 → 俯仰/偏航舵偏 → 混控成四路。 */
+        int32_t wy10=((int32_t)s.gyro[1]*5000)/32768;
+        int32_t wz10=((int32_t)s.gyro[2]*5000)/32768;
+        int32_t ep=((int32_t)guide_w[0]-wy10)*F103_GUIDE_SIGN_PITCH;
+        int32_t ey=((int32_t)guide_w[1]-wz10)*F103_GUIDE_SIGN_YAW;
+        int32_t up=(F103_GUIDE_K_US_Q8*ep)/256;
+        int32_t uy=(F103_GUIDE_K_US_Q8*ey)/256;
+        int32_t t[4];
+        t[0]=(-up+uy)/4; t[1]=(up-uy)/4; t[2]=(up+uy)/4; t[3]=(-up-uy)/4;
+        if(!guide_prev_active){ for(unsigned i=0;i<4;i++) guide_out[i]=0; }
+        volatile uint32_t *cc=&TIM2->CCR1;
+        for(unsigned i=0;i<4;i++){
+            int32_t v=t[i];
+            if(v>F103_GUIDE_MAX_US)v=F103_GUIDE_MAX_US; else if(v<-F103_GUIDE_MAX_US)v=-F103_GUIDE_MAX_US;
+            int32_t d=v-guide_out[i];
+            if(d>F103_GUIDE_SLEW_US)d=F103_GUIDE_SLEW_US; else if(d<-F103_GUIDE_SLEW_US)d=-F103_GUIDE_SLEW_US;
+            guide_out[i]+=d;
+            int32_t p=(int32_t)control.pulses[i]+guide_out[i];
+            if(p<1000)p=1000; else if(p>2000)p=2000;
+            cc[i]=(uint32_t)p;
+        }
+    }
+    /* 滚转速率闭环（PD）：u = kp·ωx + kd·dωx/dt，四路同向偏置；触发前保持中立。
+     * D 项 = (快低通 − 慢低通) / τ，等价于对 ωx 做一阶滤波后的微分。
+     * CCR 带预装载，下个 PWM 周期生效。F103_ROLL_ENABLE=0 时整段编译掉。 */
+#if F103_ROLL_ENABLE
+    else if(gyro_ok&&pwm_on){
+        int32_t wx10=((int32_t)s.gyro[0]*5000)/32768; /* ±500°/s，0.1°/s 单位 */
+        if(!roll_armed){
+            /* 触发判据与记录程序一致：三轴加速度合量 >1.5g，连续 20ms。 */
+            if(accel_ok){
+                int64_t n2=(int64_t)s.accel[0]*s.accel[0]
+                          +(int64_t)s.accel[1]*s.accel[1]
+                          +(int64_t)s.accel[2]*s.accel[2];
+                if(n2>4194304LL){ if(roll_above<1000u)roll_above++; } else roll_above=0;
+                if(roll_above>=20u){
+                    roll_armed=1;roll_since_arm=0;
+                    roll_lp=0;roll_slow=0;roll_acc=0;roll_integ=0;
+                }
+            }
+        }else{
+            if(roll_since_arm<100000u)roll_since_arm++;
+            roll_lp+=(wx10-roll_lp)>>F103_ROLL_LPF_SHIFT;             /* 速率快低通 */
+            roll_slow+=(roll_lp-roll_slow)>>F103_ROLL_DIFF_SHIFT;      /* 速率慢低通 */
+            /* 一阶低通的稳态差 = τ·dω/dt，τ = 2^DIFF_SHIFT ms。 */
+            int32_t acc=(roll_lp-roll_slow)*1000/(1<<F103_ROLL_DIFF_SHIFT);
+            roll_acc+=(acc-roll_acc)>>F103_ROLL_ACC_SHIFT;             /* 加速度平滑 */
+            if(roll_acc>F103_ROLL_ACC_LIMIT)roll_acc=F103_ROLL_ACC_LIMIT;
+            else if(roll_acc<-F103_ROLL_ACC_LIMIT)roll_acc=-F103_ROLL_ACC_LIMIT;
+            int32_t up=(roll_lp*roll_kp_q4)/160;       /* 比例项，µs */
+            int32_t ud=(roll_acc*roll_kd_q8)/256;      /* 微分项，µs */
+            /* 积分：触发 200ms 后投入；输出饱和且误差同向时冻结。 */
+            if(roll_since_arm>F103_ROLL_INT_DELAY_MS){
+                int32_t sat=0,pu=up+ud;
+                if(pu>=roll_limit)sat=1; else if(pu<=-roll_limit)sat=-1;
+                if(!((sat>0&&wx10>0)||(sat<0&&wx10<0))){
+                    roll_integ+=wx10;
+                    if(roll_integ>F103_ROLL_INT_LIMIT)roll_integ=F103_ROLL_INT_LIMIT;
+                    else if(roll_integ<-F103_ROLL_INT_LIMIT)roll_integ=-F103_ROLL_INT_LIMIT;
+                }
+            }
+            int32_t ui=(roll_integ*roll_ki_q8)/2560000; /* 积分项，µs */
+            int32_t u=(up+ud+ui)*roll_sign;
+            if(u>roll_limit)u=roll_limit; else if(u<-roll_limit)u=-roll_limit;
+            roll_offset=u;
+            volatile uint32_t *cc=&TIM2->CCR1;
+            for(unsigned i=0;i<4;i++){
+                int32_t v=(int32_t)control.pulses[i]+u;
+                if(v<1000)v=1000; else if(v>2000)v=2000;
+                cc[i]=(uint32_t)v;
+            }
+        }
+    }
+#endif
+#if F103_GUIDE_ENABLE
+    guide_prev_active=guide_now;
+#endif
     if((uint32_t)(micros()-start)>800){s.flags|=IMU_SCHEDULE_LATE;missed_ticks++;}
     packet(DART_IMU,&s,sizeof(s));
     if(TIM3->SR&TIM_SR_UIF)missed_ticks++;
@@ -145,6 +248,14 @@ static void process_link(void){
             else if(!strncmp(text,"PWM ",4))link_text(DART_REPLY,"ERR PC COMMAND ONLY");
             else if(!strncmp(text,"LED ",4)){led_state=(uint32_t)strtoul(text+4,NULL,10);led_received=ticks;}
         }else if(p.type==DART_SYNC&&p.length==4){uint8_t reply[8];memcpy(reply,p.data,4);dart_put32(reply+4,micros());packet(DART_SYNC,reply,8);}
+#if F103_GUIDE_ENABLE
+        else if(p.type==DART_GUIDE&&p.length==4){
+            /* 角速度指令：int16 wy10、int16 wz10（0.1°/s）。收到即接管，100ms 无新包退出。 */
+            int16_t w[2];memcpy(w,p.data,4);
+            guide_w[0]=w[0];guide_w[1]=w[1];
+            guide_us=micros();guide_on=1;
+        }
+#endif
     }
 }
 static void status(void){
@@ -157,6 +268,12 @@ static void status(void){
     report("PWM us=%lu,%lu,%lu,%lu timeout_ms=%u\r\n",(unsigned long)control.pulses[0],
         (unsigned long)control.pulses[1],(unsigned long)control.pulses[2],(unsigned long)control.pulses[3],
         control.mode==F103_MODE_DEBUG?3000u:0u);
+#if F103_GUIDE_ENABLE
+    unsigned guide_now_status = guide_on && (uint32_t)(micros() - guide_us) < F103_GUIDE_TIMEOUT_US;
+    report("GUIDE on=%u wy=%d wz=%d off=%ld,%ld,%ld,%ld\r\n",(unsigned)guide_now_status,
+        (int)guide_w[0],(int)guide_w[1],(long)guide_out[0],(long)guide_out[1],
+        (long)guide_out[2],(long)guide_out[3]);
+#endif
 }
 
 static void update_led(void){
