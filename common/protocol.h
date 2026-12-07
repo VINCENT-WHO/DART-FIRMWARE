@@ -5,7 +5,7 @@
 #define DART_VERSION 1u
 #define DART_PAYLOAD_MAX 80u
 #define DART_WIRE_MAX 96u
-enum { DART_IMU=1, DART_COMMAND=2, DART_REPLY=3, DART_SYNC=4 };
+enum { DART_IMU=1, DART_COMMAND=2, DART_REPLY=3, DART_SYNC=4, DART_GUIDE=5 };
 typedef struct { uint8_t type; uint32_t seq; uint16_t length; uint8_t data[DART_PAYLOAD_MAX]; } dart_packet;
 typedef struct { uint8_t data[DART_WIRE_MAX]; unsigned count,discard; uint32_t errors; } dart_parser;
 typedef struct {

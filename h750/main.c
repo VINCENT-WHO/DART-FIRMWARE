@@ -12,6 +12,8 @@
 #include "camera_test.h"
 #include "green_detector.h"
 #include "green_filter.h"
+#include "guidance.h"
+#include "vision_los.h"
 #include "jpeg_enc.h"
 #include "jpeg_hw.h"
 #include "record_profile.h"
@@ -81,6 +83,10 @@ static volatile unsigned sync_ready;
 static unsigned sync_pending;
 static volatile uint32_t last_imu_rx;
 static uint32_t last_good_frame, last_led_sent;
+/* 比例导引状态：最近一帧 IMU、滤波状态、输出包。 */
+static guide_state guide;
+static volatile int16_t latest_gyro[3], latest_accel[3];
+static uint32_t last_guide_us;
 
 void _init(void) {} void _fini(void) {}
 void SysTick_Handler(void) { HAL_IncTick(); }
@@ -161,6 +167,11 @@ void USART3_IRQHandler(void)
         if (next == imu_tail) { imu_overflows++; return; }
         last_imu_rx = board_micros(); imu_queue[imu_head].rx_us = last_imu_rx;
         memcpy(&imu_queue[imu_head].imu, p.data, sizeof(dart_imu)); __DMB(); imu_head = next;
+        /* 导引用：最近一帧的角速度/加速度（中断里只做拷贝，不计算）。 */
+        {
+            dart_imu sample; memcpy(&sample, p.data, sizeof(sample));
+            for (unsigned k = 0; k < 3; k++) { latest_gyro[k] = sample.gyro[k]; latest_accel[k] = sample.accel[k]; }
+        }
     } else if (p.type == DART_SYNC && p.length == 8) {
         if (dart_get32(p.data) == sync_sent) {
             sync_ready_time = board_micros(); sync_f1_time = dart_get32(p.data + 4); sync_ready = 1;
@@ -221,6 +232,7 @@ static void begin_recording(const imu_entry *entry)
 {
     /* 以确认超过阈值的那个样本为零时刻，不把准备文件的时间计入10秒。 */
     start_us = entry->rx_us; end_us = start_us + DART_AUTO_DURATION_US;
+    guide_reset(&guide); last_guide_us = board_micros();
     trigger_f1_us = entry->imu.time_us; state = RECORDING;
     if (automatic) auto_fired = 1;
     start_camera_frames = camera_frames; start_camera_drops = camera_drops; start_camera_invalid = camera_invalid;
@@ -262,6 +274,23 @@ static void save_frame(const uint8_t *bytes, uint32_t n, uint32_t time)
     uint8_t info[12]; dart_put32(info, saved_frames); dart_put32(info + 4, n); dart_put32(info + 8, camera_frames);
     log_packet(17, time, info, 12); saved_frames++; movi_bytes += 8 + n + (n & 1);
 }
+/* 相机倒装：整帧旋转 180°（原地、O(1) 临时变量），使后续检测坐标、
+ * 标注和存盘的视频都处于"正置"方向。
+ * YUV422 一个像素对占 4 字节 [Y0,Cb,Y1,Cr]；整体反转像素对顺序后再
+ * 交换每对内部的 Y0/Y1，即完成 180° 旋转，色度仍与同对两像素对应。 */
+static void frame_rotate180(uint8_t *frame)
+{
+    uint32_t *p = (uint32_t *)frame;
+    const unsigned pairs = (unsigned)(DART_DET_WIDTH * DART_DET_HEIGHT / 2);
+    for (unsigned k = 0; k < pairs / 2; k++) {
+        uint32_t t = p[k]; p[k] = p[pairs - 1 - k]; p[pairs - 1 - k] = t;
+    }
+    for (unsigned k = 0; k < pairs; k++) {
+        uint32_t v = p[k];
+        p[k] = (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu);
+    }
+}
+
 /* 板内管线：检测 -> EKF估计/RAM明细 -> 原始检测标注 -> JPEG -> AVI/DETECT。
  * bytes 指向相机 slot 里的 YUV422 帧（slot 已被 camera_take 持有，DMA 不会再写）；
  * 外接矩形与坐标文本直接画在该缓冲内，随后整帧编码成 Baseline JPEG。
@@ -270,6 +299,7 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
 {
     if ((int32_t)(time - start_us) < 0 || (int32_t)(time - end_us) >= 0) return;
     if (saved_frames >= MAX_FRAMES) { failed = 1; return; }
+    if (DART_VIDEO_ROTATE_180) frame_rotate180((uint8_t *)bytes);
     det_evals++;
     uint32_t t0 = board_micros(), t1, tf, t2, t3, t4;
     record_profile_row timing = {0};
@@ -303,14 +333,51 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     if (result) { enc_fails++; timing.result = PROFILE_ENCODE_ERROR; t4 = t3; goto profile_complete; }
     save_frame(jpeg_out, jpeg_size, time);
     if (det_open) {
-        char line[96];
+        char line[128], ys[16] = "", ps[16] = "";
         int32_t cx = det.found ? det.center_x_q16 : 0, cy = det.found ? det.center_y_q16 : 0;
-        int n = snprintf(line, sizeof(line), "%u,%ld,%u,%ld.%02lu,%ld.%02lu,%d\r\n",
+        if (det.found) {
+            /* 像素→视线角；DART_VISION_ROLL_180 在此处统一修正倒置安装。
+             * 未检出时两列留空，避免 0.0 被误读成"目标在正前方"。 */
+            float yaw = 0.0f, pitch = 0.0f;
+            dart_los_deg((int)(cx >> 16), (int)(cy >> 16), &yaw, &pitch);
+            int yaw10 = (int)(yaw >= 0.0f ? yaw * 10.0f + 0.5f : yaw * 10.0f - 0.5f);
+            int pitch10 = (int)(pitch >= 0.0f ? pitch * 10.0f + 0.5f : pitch * 10.0f - 0.5f);
+            snprintf(ys, sizeof(ys), "%s%d.%d", yaw10 < 0 ? "-" : "",
+                     (yaw10 < 0 ? -yaw10 : yaw10) / 10, (yaw10 < 0 ? -yaw10 : yaw10) % 10);
+            snprintf(ps, sizeof(ps), "%s%d.%d", pitch10 < 0 ? "-" : "",
+                     (pitch10 < 0 ? -pitch10 : pitch10) / 10, (pitch10 < 0 ? -pitch10 : pitch10) % 10);
+        }
+        int n = snprintf(line, sizeof(line), "%u,%ld,%u,%ld.%02lu,%ld.%02lu,%d,%s,%s\r\n",
                          frame_index, (long)(time - start_us), det.found ? 1u : 0u,
                          (long)(cx >> 16), (unsigned long)(((uint32_t)cx & 0xFFFFu) * 100u >> 16),
                          (long)(cy >> 16), (unsigned long)(((uint32_t)cy & 0xFFFFu) * 100u >> 16),
-                         det.found ? det.radius : 0);
+                         det.found ? det.radius : 0, ys, ps);
         if (n < 0 || (unsigned)n >= sizeof(line) || write_exact(&detfile, line, (UINT)n) != FR_OK) failed = 1;
+    }
+    /* 比例导引：1.3 s 后由 H750 计算四路偏置，用 DART_GUIDE 下发给 F103；
+     * 未到时间或本帧没检出则不发，F103 侧 100 ms 超时后自动回滚转环。 */
+    {
+        float yaw = 0.0f, pitch = 0.0f;
+        if (det.found) dart_los_deg((int)(det.center_x_q16 >> 16), (int)(det.center_y_q16 >> 16), &yaw, &pitch);
+        uint32_t now = board_micros();
+        guide.found = det.found ? 1 : 0;
+        guide.yaw_deg = yaw;
+        guide.pitch_deg = pitch;
+        guide.area_px2 = (float)det.area_q8 / 256.0f;
+        guide.gyro_y_dps = (float)latest_gyro[1] * (500.0f / 32768.0f);
+        guide.gyro_z_dps = (float)latest_gyro[2] * (500.0f / 32768.0f);
+        guide.acc_x_mps2 = (float)latest_accel[0] * (9.80665f / 2048.0f);
+        guide.dt_us = now - last_guide_us;
+        last_guide_us = now;
+        guide.since_trigger_us = now - start_us;
+        if (guide_step(&guide)) {
+            uint8_t payload[4];
+            payload[0] = (uint8_t)(guide.w10[0] & 0xFF);
+            payload[1] = (uint8_t)((guide.w10[0] >> 8) & 0xFF);
+            payload[2] = (uint8_t)(guide.w10[1] & 0xFF);
+            payload[3] = (uint8_t)((guide.w10[1] >> 8) & 0xFF);
+            wire_send(DART_GUIDE, payload, 4);
+        }
     }
     t4 = board_micros();
     timing.stage_us[3] = t4 - t3;
@@ -698,7 +765,7 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
         step = "OPEN DET"; if ((code = f_open(&detfile, det_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
         det_open = 1;
         step = "RESERVE DET"; if ((code = f_expand(&detfile, 64u * 1024u, 1)) != FR_OK) goto fail;
-        static const char det_header[] = "\xEF\xBB\xBF帧号,帧时刻us,检出,质心X_像素,质心Y_像素,半径_像素\r\n";
+        static const char det_header[] = "\xEF\xBB\xBF帧号,帧时刻us,检出,质心X_像素,质心Y_像素,半径_像素,视线偏航_deg,视线俯仰_deg\r\n";
         step = "WRITE DET HDR"; if ((code = write_exact(&detfile, det_header, (UINT)strlen(det_header))) != FR_OK) goto fail;
     }
     log_event("VERSION " DART_RECORDING_VERSION);
