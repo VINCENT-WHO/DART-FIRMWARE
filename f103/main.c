@@ -171,8 +171,9 @@ void TIM3_IRQHandler(void){
         if(!guide_prev_active){ for(unsigned i=0;i<4;i++) guide_out[i]=0; }
         volatile uint32_t *cc=&TIM2->CCR1;
         for(unsigned i=0;i<4;i++){
-            int32_t u100=(bq[i][0]*ep+bq[i][1]*ey)>>16;      /* 0.01 µs，Kw=1 */
-            u100=(u100*F103_GUIDE_KW_Q4)/16;                 /* ×Kw */
+            /* 俯仰、偏航分开加增益：符号表（bq）不动，偏航用 Kw_yaw 补偿。 */
+            int32_t u100=((bq[i][0]*ep)>>16)*(F103_GUIDE_KW_PITCH_Q4)/16
+                        +((bq[i][1]*ey)>>16)*(F103_GUIDE_KW_YAW_Q4)/16;   /* 0.01 µs */
             u100=(u100*256)/(int32_t)kq8;                    /* ÷(V/17)² */
             int32_t v=u100/100;                              /* µs */
             if(v>F103_GUIDE_MAX_US)v=F103_GUIDE_MAX_US; else if(v<-F103_GUIDE_MAX_US)v=-F103_GUIDE_MAX_US;
