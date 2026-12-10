@@ -59,6 +59,10 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_GUIDE_K_US_Q8 115    /* 旧等权混控增益，已不使用 */
 #define F103_GUIDE_SLEW_US 3
 #define F103_GUIDE_SIGN_PITCH 1
+/* 固定指令测试：1=忽略收到的包，用下面的常量持续驱动舵面（台架观测用）。 */
+#define F103_GUIDE_TEST 0
+#define F103_GUIDE_TEST_WY10 0      /* 俯仰指令 0 */
+#define F103_GUIDE_TEST_WZ10 (-2000) /* 偏航指令 -200°/s（画面最左，已到限幅） */
 #define F103_GUIDE_SIGN_YAW 1
 typedef struct {
     f103_mode mode;
