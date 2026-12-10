@@ -15,11 +15,21 @@
  * 只在"起飞后 GUIDE_START_US"之后才输出，之前返回 0（保持原滚转环）。
  */
 
-#define GUIDE_START_US      1300000u   /* 触发后 1.3 s 开始接管 */
+#define GUIDE_START_US      1300000u   /* 触发后 1.3 s 接管 */
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */
 
 /* 导航比、内环增益、限幅 */
 #define GUIDE_N             3.0f       /* 导航比 N */
+/* 导引律选择：0=比例导引（PN，飞行用），1=追踪法（指向目标，台架验证用）。
+ * 追踪法指令只与视线角成正比，灯静止偏在一侧也会持续出舵。 */
+#define GUIDE_LAW_PURSUIT   1
+#define GUIDE_KQ            8.0f       /* 追踪法外环增益，理论最大（τ≈95ms，PM≈45°） */
+#define GUIDE_LOS_LP_MS     0.0f       /* 0=旁路低通，只用卡尔曼（避免串联滞后） */
+#define GUIDE_LOST_HOLD_MS  300.0f     /* 丢目标后保持上一帧指令的时长 ms */
+/* 台架辅助（飞行时保持 0）：
+ * GUIDE_BENCH_VC>0 用固定接近速度替代估计值；GUIDE_POINT_K>0 叠加指向项。 */
+#define GUIDE_BENCH_VC      0.0f
+#define GUIDE_POINT_K       0.0f
 #define GUIDE_ACC_MAX       80.0f      /* 侧向加速度指令限幅 m/s² */
 #define GUIDE_W_MAX_DPS     200.0f     /* 角速度指令限幅 °/s */
 

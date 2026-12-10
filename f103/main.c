@@ -131,26 +131,42 @@ void TIM3_IRQHandler(void){
     if(gyro_ok){uint8_t fresh=reg(GYR_CS,0x0A);imu_read(GYR_CS,2,b,6);for(unsigned i=0;i<3;i++)s.gyro[i]=s16(b+i*2);s.flags|=IMU_GYRO_VALID;if(fresh&128)s.flags|=IMU_GYRO_FRESH;}
     if(accel_ok){uint8_t fresh=reg(ACC_CS,3);imu_read(ACC_CS,0x12,b,9);for(unsigned i=0;i<3;i++)s.accel[i]=s16(b+i*2);s.accel_sensor_time=b[6]|((uint32_t)b[7]<<8)|((uint32_t)b[8]<<16);s.flags|=IMU_ACCEL_VALID;if(fresh&128)s.flags|=IMU_ACCEL_FRESH;}
     if(before!=spi_errors){s.flags=IMU_SPI_ERROR;}
-    /* 比例导引优先：收到 H750 的偏置就按偏置驱动四路，超时才回滚转环。 */
+    /* 导引优先（编译开关 F103_GUIDE_ENABLE）：收到 H750 的角速度指令就接管；
+     * F103_ROLL_ENABLE 决定是否保留滚转环作为兜底/前段控制。 */
 #if F103_GUIDE_ENABLE
     unsigned guide_now = guide_on && (uint32_t)(micros() - guide_us) < F103_GUIDE_TIMEOUT_US;
 #else
     unsigned guide_now = 0;
 #endif
+#if F103_ROLL_ENABLE
+    /* 触发计时放在分支之外累加，保证"1.3s"的判定与是否接管无关。 */
+    if(roll_armed && roll_since_arm<100000u) roll_since_arm++;
+#endif
+#if F103_GUIDE_ENABLE
     if(guide_now){
-        /* 内环 P（1 kHz）：速率误差 → 俯仰/偏航舵偏 → 混控成四路。 */
+        /* 导引内环（1 kHz，力矩分配版）：
+         *   α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
+         * B⁺ 来自 CFD（17 m/s），系数表已含 15µs/° 与惯量，单位 0.01µs 每 0.1°/s。 */
+        static const int32_t bq[4][2] = {   /* [片][俯仰, 偏航] */
+            { -21744, -20953 },              /* 1 号：偏航实测反向，取负 */
+            {  21744, -20953 },              /* 2 号 */
+            { -20096,  22670 },              /* 3 号：俯仰、偏航均实测反向 */
+            {  20096,  22670 },              /* 4 号：实测舵偏方向相反，系数取负 */
+        };
         int32_t wy10=((int32_t)s.gyro[1]*5000)/32768;
         int32_t wz10=((int32_t)s.gyro[2]*5000)/32768;
         int32_t ep=((int32_t)guide_w[0]-wy10)*F103_GUIDE_SIGN_PITCH;
         int32_t ey=((int32_t)guide_w[1]-wz10)*F103_GUIDE_SIGN_YAW;
-        int32_t up=(F103_GUIDE_K_US_Q8*ep)/256;
-        int32_t uy=(F103_GUIDE_K_US_Q8*ey)/256;
-        int32_t t[4];
-        t[0]=(-up+uy)/4; t[1]=(up-uy)/4; t[2]=(up+uy)/4; t[3]=(-up-uy)/4;
+        /* 速度调度：B ∝ V²，所以舵偏除以 (V/17)²；V10 单位 0.1 m/s。 */
+        uint32_t kq8=(uint32_t)F103_GUIDE_V10*F103_GUIDE_V10*256u/(170u*170u);
+        if(!kq8)kq8=1;
         if(!guide_prev_active){ for(unsigned i=0;i<4;i++) guide_out[i]=0; }
         volatile uint32_t *cc=&TIM2->CCR1;
         for(unsigned i=0;i<4;i++){
-            int32_t v=t[i];
+            int32_t u100=(bq[i][0]*ep+bq[i][1]*ey)>>16;      /* 0.01 µs，Kw=1 */
+            u100=(u100*F103_GUIDE_KW_Q4)/16;                 /* ×Kw */
+            u100=(u100*256)/(int32_t)kq8;                    /* ÷(V/17)² */
+            int32_t v=u100/100;                              /* µs */
             if(v>F103_GUIDE_MAX_US)v=F103_GUIDE_MAX_US; else if(v<-F103_GUIDE_MAX_US)v=-F103_GUIDE_MAX_US;
             int32_t d=v-guide_out[i];
             if(d>F103_GUIDE_SLEW_US)d=F103_GUIDE_SLEW_US; else if(d<-F103_GUIDE_SLEW_US)d=-F103_GUIDE_SLEW_US;
@@ -160,11 +176,12 @@ void TIM3_IRQHandler(void){
             cc[i]=(uint32_t)p;
         }
     }
+#endif
     /* 滚转速率闭环（PD）：u = kp·ωx + kd·dωx/dt，四路同向偏置；触发前保持中立。
      * D 项 = (快低通 − 慢低通) / τ，等价于对 ωx 做一阶滤波后的微分。
      * CCR 带预装载，下个 PWM 周期生效。F103_ROLL_ENABLE=0 时整段编译掉。 */
 #if F103_ROLL_ENABLE
-    else if(gyro_ok&&pwm_on){
+    if(!guide_now && gyro_ok&&pwm_on){
         int32_t wx10=((int32_t)s.gyro[0]*5000)/32768; /* ±500°/s，0.1°/s 单位 */
         if(!roll_armed){
             /* 触发判据与记录程序一致：三轴加速度合量 >1.5g，连续 20ms。 */
@@ -179,7 +196,6 @@ void TIM3_IRQHandler(void){
                 }
             }
         }else{
-            if(roll_since_arm<100000u)roll_since_arm++;
             roll_lp+=(wx10-roll_lp)>>F103_ROLL_LPF_SHIFT;             /* 速率快低通 */
             roll_slow+=(roll_lp-roll_slow)>>F103_ROLL_DIFF_SHIFT;      /* 速率慢低通 */
             /* 一阶低通的稳态差 = τ·dω/dt，τ = 2^DIFF_SHIFT ms。 */
@@ -279,9 +295,9 @@ static void status(void){
 static void update_led(void){
     /* 共阳 RGB 低电平点亮。PA5 为绿灯；其它支路颜色以实物为准。
        状态：1=准备慢闪，2=就绪常亮，3=记录快闪，4=整理文件双闪，
-       5=完成慢闪，6=故障三闪，7=USB读卡；H750失联则显示故障。 */
+       5=完成慢闪，6=故障三闪（红），7=USB读卡（蓝），8=H750失联（红单闪）。 */
     unsigned state=led_state;
-    if((uint32_t)(ticks-led_received)>3500)state=6;
+    if((uint32_t)(ticks-led_received)>3500)state=8;   /* 心跳超时：红单闪，区别于故障三闪 */
     uint32_t phase=ticks%2000u;unsigned pin_number=5,on=0;
     if(state==1)on=phase<250;
     else if(state==2)on=1;
@@ -289,6 +305,7 @@ static void update_led(void){
     else if(state==4)on=phase<100||(phase>=200&&phase<300);
     else if(state==5)on=phase<1000;
     else if(state==6){pin_number=4;on=phase<100||(phase>=200&&phase<300)||(phase>=400&&phase<500);}
+    else if(state==8){pin_number=4;on=phase<1000;}   /* 失联：1 秒亮 1 秒灭 */
     else if(state==7){pin_number=6;on=1;}
     GPIOA->BSRR=(1u<<4)|(1u<<5)|(1u<<6);
     if(on)GPIOA->BRR=1u<<pin_number;

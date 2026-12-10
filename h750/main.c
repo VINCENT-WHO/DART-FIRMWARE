@@ -191,8 +191,15 @@ static void send_led(void)
     char text[16]; snprintf(text, sizeof(text), "LED %u", led);
     wire_send(DART_COMMAND, text, (unsigned)strlen(text)); last_led_sent = HAL_GetTick();
 }
+/* 长流程（保存、挂载、导出）里穿插发心跳，避免 F103 因 3.5s 无消息误报红灯。
+ * 最多 500ms 发一次，单次约 0.15ms，不碰 SD、不分配内存。 */
+static void keepalive(void)
+{
+    if (HAL_GetTick() - last_led_sent >= 500) send_led();
+}
 static FRESULT write_exact(FIL *file, const void *data, UINT count)
 {
+    keepalive();                       /* 所有文件写入前顺带发心跳 */
     UINT written = 0; uint32_t begin = HAL_GetTick();
     FRESULT result = f_write(file, data, count, &written);
     uint32_t elapsed = HAL_GetTick() - begin;
@@ -291,6 +298,31 @@ static void frame_rotate180(uint8_t *frame)
     }
 }
 
+/* 把一帧检测结果喂给导引并下发 DART_GUIDE（录制中和录制结束后共用）。 */
+static void guide_tick(const dart_detection *det, uint32_t now)
+{
+    float yaw = 0.0f, pitch = 0.0f;
+    if (det->found) dart_los_deg((int)(det->center_x_q16 >> 16), (int)(det->center_y_q16 >> 16), &yaw, &pitch);
+    guide.found = det->found ? 1 : 0;
+    guide.yaw_deg = yaw;
+    guide.pitch_deg = pitch;
+    guide.area_px2 = (float)det->area_q8 / 256.0f;
+    guide.gyro_y_dps = (float)latest_gyro[1] * (500.0f / 32768.0f);
+    guide.gyro_z_dps = (float)latest_gyro[2] * (500.0f / 32768.0f);
+    guide.acc_x_mps2 = (float)latest_accel[0] * (9.80665f / 2048.0f);
+    guide.dt_us = now - last_guide_us;
+    last_guide_us = now;
+    guide.since_trigger_us = now - start_us;
+    if (guide_step(&guide)) {
+        uint8_t payload[4];
+        payload[0] = (uint8_t)(guide.w10[0] & 0xFF);
+        payload[1] = (uint8_t)((guide.w10[0] >> 8) & 0xFF);
+        payload[2] = (uint8_t)(guide.w10[1] & 0xFF);
+        payload[3] = (uint8_t)((guide.w10[1] >> 8) & 0xFF);
+        wire_send(DART_GUIDE, payload, 4);
+    }
+}
+
 /* 板内管线：检测 -> EKF估计/RAM明细 -> 原始检测标注 -> JPEG -> AVI/DETECT。
  * bytes 指向相机 slot 里的 YUV422 帧（slot 已被 camera_take 持有，DMA 不会再写）；
  * 外接矩形与坐标文本直接画在该缓冲内，随后整帧编码成 Baseline JPEG。
@@ -354,31 +386,8 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
                          det.found ? det.radius : 0, ys, ps);
         if (n < 0 || (unsigned)n >= sizeof(line) || write_exact(&detfile, line, (UINT)n) != FR_OK) failed = 1;
     }
-    /* 比例导引：1.3 s 后由 H750 计算四路偏置，用 DART_GUIDE 下发给 F103；
-     * 未到时间或本帧没检出则不发，F103 侧 100 ms 超时后自动回滚转环。 */
-    {
-        float yaw = 0.0f, pitch = 0.0f;
-        if (det.found) dart_los_deg((int)(det.center_x_q16 >> 16), (int)(det.center_y_q16 >> 16), &yaw, &pitch);
-        uint32_t now = board_micros();
-        guide.found = det.found ? 1 : 0;
-        guide.yaw_deg = yaw;
-        guide.pitch_deg = pitch;
-        guide.area_px2 = (float)det.area_q8 / 256.0f;
-        guide.gyro_y_dps = (float)latest_gyro[1] * (500.0f / 32768.0f);
-        guide.gyro_z_dps = (float)latest_gyro[2] * (500.0f / 32768.0f);
-        guide.acc_x_mps2 = (float)latest_accel[0] * (9.80665f / 2048.0f);
-        guide.dt_us = now - last_guide_us;
-        last_guide_us = now;
-        guide.since_trigger_us = now - start_us;
-        if (guide_step(&guide)) {
-            uint8_t payload[4];
-            payload[0] = (uint8_t)(guide.w10[0] & 0xFF);
-            payload[1] = (uint8_t)((guide.w10[0] >> 8) & 0xFF);
-            payload[2] = (uint8_t)(guide.w10[1] & 0xFF);
-            payload[3] = (uint8_t)((guide.w10[1] >> 8) & 0xFF);
-            wire_send(DART_GUIDE, payload, 4);
-        }
-    }
+    /* 导引：按本帧检测结果更新并下发角速度指令（录制结束后另有轻量循环继续调用）。 */
+    guide_tick(&det, board_micros());
     t4 = board_micros();
     timing.stage_us[3] = t4 - t3;
     timing.result = failed || saved_frames != frame_index + 1 ? PROFILE_WRITE_ERROR : PROFILE_OK;
@@ -576,7 +585,7 @@ static void write_info(void)
     int n = snprintf(text, sizeof(text),
         "\xEF\xBB\xBF" "DART 自动记录器 " DART_RECORDING_VERSION "\r\n"
         "会话编号：%lu\r\n启动方式：%s\r\n结果：%s\r\n"
-        "触发阈值：三轴加速度合量严格大于 2.000g，连续至少20ms。\r\n"
+        "触发阈值：三轴加速度合量严格大于 " DART_AUTO_THRESHOLD_TEXT "，连续至少20ms。\r\n"
         "采集时间：触发确认后10秒；IMU另保留至多约0.2秒触发前数据。\r\n"
         "触发时刻：F103=%lu us；H750接收=%lu us（各自开机计时，无真实日期）。\r\n"
         "录像：320x240 MJPEG（机内逐帧绿灯检测，画外接矩形并标注中心）；保存帧数=%lu，JPEG编码失败=%lu。\r\n"
@@ -738,35 +747,35 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
     pre_head = pre_count = 0; first_imu = 1; memset(&trigger, 0, sizeof(trigger));
     session_imu_overflows = imu_overflows; session_crc_errors = parser.errors; session_uart_errors = uart_errors;
     directory[0] = 0; state = PREPARING; send_led(); usb_tf_set_busy(1);
-    if (camera_mode) { step = "CAMCONF"; if ((code = camera_configure()) != 0) goto fail; }
-    if (camera_mode) { step = "JPEG HW INIT"; if ((code = jpeg_hw_prepare(DART_JPEG_QUALITY)) != 0) goto fail; }
-    step = "MOUNT"; if ((code = f_mount(&fs, "0:", 1)) != FR_OK) goto fail;
+    if (camera_mode) { keepalive(); step = "CAMCONF"; if ((code = camera_configure()) != 0) goto fail; }
+    if (camera_mode) { keepalive(); step = "JPEG HW INIT"; if ((code = jpeg_hw_prepare(DART_JPEG_QUALITY)) != 0) goto fail; }
+    keepalive(); step = "MOUNT"; if ((code = f_mount(&fs, "0:", 1)) != FR_OK) goto fail;
     mounted = 1; FATFS *volume; DWORD clusters;
-    step = "GETFREE"; if ((code = f_getfree("0:", &clusters, &volume)) != FR_OK) goto fail;
-    if ((uint64_t)clusters * volume->csize * 512 < 96u * 1024u * 1024u) { step = "SPACE"; code = -1; goto fail; }
+    keepalive(); step = "GETFREE"; if ((code = f_getfree("0:", &clusters, &volume)) != FR_OK) goto fail;
+    if ((uint64_t)clusters * volume->csize * 512 < 96u * 1024u * 1024u) { keepalive(); step = "SPACE"; code = -1; goto fail; }
     fs_disk_write_enabled = 1;
-    step = "PATHS"; if (select_paths(token, auto_mode)) { code = -1; goto fail; }
+    keepalive(); step = "PATHS"; if (select_paths(token, auto_mode)) { code = -1; goto fail; }
     if (camera_mode) {
-        step = "OPEN AVI"; if ((code = f_open(&video, video_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
+        keepalive(); step = "OPEN AVI"; if ((code = f_open(&video, video_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
         video_open = 1;
-        step = "RESERVE AVI"; if ((code = f_expand(&video, 64u * 1024u * 1024u, 1)) != FR_OK) goto fail;
+        keepalive(); step = "RESERVE AVI"; if ((code = f_expand(&video, 64u * 1024u * 1024u, 1)) != FR_OK) goto fail;
         uint8_t header[224] = {0};
-        step = "WRITE AVI HDR"; if ((code = write_exact(&video, header, sizeof(header))) != FR_OK) goto fail;
+        keepalive(); step = "WRITE AVI HDR"; if ((code = write_exact(&video, header, sizeof(header))) != FR_OK) goto fail;
     }
-    step = "OPEN DLG"; if ((code = f_open(&logfile, log_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
+    keepalive(); step = "OPEN DLG"; if ((code = f_open(&logfile, log_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
     log_open = 1;
-    step = "RESERVE DLG"; if ((code = f_expand(&logfile, 1024u * 1024u, 1)) != FR_OK) goto fail;
-    step = "OPEN CSV"; if ((code = f_open(&csvfile, csv_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
+    keepalive(); step = "RESERVE DLG"; if ((code = f_expand(&logfile, 1024u * 1024u, 1)) != FR_OK) goto fail;
+    keepalive(); step = "OPEN CSV"; if ((code = f_open(&csvfile, csv_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
     csv_open = 1;
-    step = "RESERVE CSV"; if ((code = f_expand(&csvfile, 4u * 1024u * 1024u, 1)) != FR_OK) goto fail;
-    step = "WRITE CSV HDR"; if ((code = write_exact(&csvfile, dart_imu_csv_header, (UINT)strlen(dart_imu_csv_header))) != FR_OK) goto fail;
+    keepalive(); step = "RESERVE CSV"; if ((code = f_expand(&csvfile, 4u * 1024u * 1024u, 1)) != FR_OK) goto fail;
+    keepalive(); step = "WRITE CSV HDR"; if ((code = write_exact(&csvfile, dart_imu_csv_header, (UINT)strlen(dart_imu_csv_header))) != FR_OK) goto fail;
     if (camera_mode) {
         /* 机载识别结果：每保存一帧写一行中心坐标，可直接用 Excel 打开。 */
-        step = "OPEN DET"; if ((code = f_open(&detfile, det_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
+        keepalive(); step = "OPEN DET"; if ((code = f_open(&detfile, det_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
         det_open = 1;
-        step = "RESERVE DET"; if ((code = f_expand(&detfile, 64u * 1024u, 1)) != FR_OK) goto fail;
+        keepalive(); step = "RESERVE DET"; if ((code = f_expand(&detfile, 64u * 1024u, 1)) != FR_OK) goto fail;
         static const char det_header[] = "\xEF\xBB\xBF帧号,帧时刻us,检出,质心X_像素,质心Y_像素,半径_像素,视线偏航_deg,视线俯仰_deg\r\n";
-        step = "WRITE DET HDR"; if ((code = write_exact(&detfile, det_header, (UINT)strlen(det_header))) != FR_OK) goto fail;
+        keepalive(); step = "WRITE DET HDR"; if ((code = write_exact(&detfile, det_header, (UINT)strlen(det_header))) != FR_OK) goto fail;
     }
     log_event("VERSION " DART_RECORDING_VERSION);
     if(camera_mode)log_event(GREEN_FILTER_CALIBRATED_K>0 ?
@@ -786,8 +795,9 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
     }
     if (camera_mode) log_event("JPEG " JPEG_ENCODER_BACKEND " quality=75 subsampling=420");
     log_event("gyro=1000Hz/2000dps accel=1600Hz/24g image=320x240/YUV422 fps=measured");
-    log_event("CONFIG threshold_mg=2000 hold_us=20000 duration_us=10000000 pre=200");
-    if (camera_mode) { step = "CAMSTART"; if ((code = camera_start()) != 0) goto fail; camera_running = 1; }
+    { char cfg[96]; snprintf(cfg, sizeof(cfg), "CONFIG threshold_mg=%u hold_us=%u duration_us=%lu pre=200",
+        DART_AUTO_THRESHOLD_MG, DART_AUTO_HOLD_US, (unsigned long)DART_AUTO_DURATION_US); log_event(cfg); }
+    if (camera_mode) { keepalive(); step = "CAMSTART"; if ((code = camera_start()) != 0) goto fail; camera_running = 1; }
     imu_head = imu_tail = 0;
     last_imu_rx = last_good_frame = prepare_us = board_micros(); dart_imu_session_begin(&imu_session);
     wire_send(DART_COMMAND, "IMU WATCH", 9); sync_request();
@@ -802,7 +812,8 @@ static void status(void)
     /* 每个串口包最多80字节；版本号独立于计数，避免长计数截断状态。 */
     reply("DART H750 v=" DART_RECORDING_VERSION " state=%s sd=%u", state_names[state], board_sd_ready());
     reply("RECORD frames=%lu imu=%lu", (unsigned long)saved_frames, (unsigned long)saved_imu);
-    reply("AUTO threshold=2000mg hold=20ms duration=10s fired=%u disabled=%u", auto_fired, auto_disabled);
+    reply("AUTO threshold=%umg hold=%ums duration=%us fired=%u disabled=%u",
+          DART_AUTO_THRESHOLD_MG, DART_AUTO_HOLD_US / 1000u, DART_AUTO_DURATION_US / 1000000u, auto_fired, auto_disabled);
     reply("DET eval=%lu hit=%lu encfail=%lu", (unsigned long)det_evals,
           (unsigned long)det_hits, (unsigned long)enc_fails);
     reply("JPEG " JPEG_ENCODER_BACKEND " err=%lu hal=%08lX",
@@ -879,6 +890,19 @@ int main(void)
             state = USB_READER; send_led();
         }
         if (state == WAIT_BOOT && !auto_disabled && HAL_GetTick() - boot_tick >= 2500) prepare_session(0, 1, 1);
+        /* 录制结束后继续导引：重启相机，只做检测 + 导引，不写卡、不编码。
+         * 这样"录制完成"后（比如台架测试超过 10 s）舵面仍然跟随目标。 */
+        if (state == DONE && camera_mode && !usb_tf_connected()) {
+            if (!camera_running) { if (camera_start() == 0) camera_running = 1; }
+            if (camera_running) {
+                const uint8_t *bytes; uint32_t n, time; int slot;
+                while ((slot = camera_take(&bytes, &n, &time)) >= 0) {
+                    dart_detection det;
+                    if (green_detect(bytes, &det) == 0) guide_tick(&det, board_micros());
+                    camera_release((unsigned)slot);
+                }
+            }
+        }
         if (state == PREPARING || state == ARMED || state == RECORDING) {
             drain_imu();
             const uint8_t *bytes; uint32_t n, time; int slot = camera_mode ? camera_take(&bytes, &n, &time) : -1;
@@ -892,7 +916,8 @@ int main(void)
                 log_packet(18, sync_ready_time, pair, 12); sync_ready = 0; sync_pending = 0;
             }
             if (state == PREPARING && imu_session.started && pre_count && (!camera_mode || camera_frames)) {
-                if (automatic) { state = ARMED; memset(&trigger, 0, sizeof(trigger)); reply("AUTO READY threshold=2000mg hold=20ms folder=%s", directory); send_led(); }
+                if (automatic) { state = ARMED; memset(&trigger, 0, sizeof(trigger)); reply("AUTO READY threshold=%umg hold=%ums folder=%s",
+              DART_AUTO_THRESHOLD_MG, DART_AUTO_HOLD_US / 1000u, directory); send_led(); }
                 else { unsigned latest = (pre_head + DART_AUTO_PRE_SAMPLES - 1) % DART_AUTO_PRE_SAMPLES; begin_recording(&pre_trigger[latest]); }
             }
             if (state == PREPARING && (uint32_t)(board_micros() - prepare_us) > 2000000u) failed = 1;
