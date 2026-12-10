@@ -15,7 +15,10 @@
  * 只在"起飞后 GUIDE_START_US"之后才输出，之前返回 0（保持原滚转环）。
  */
 
-#define GUIDE_START_US      1300000u   /* 触发后 1.3 s 接管 */
+#define GUIDE_START_US      600000u    /* 触发后 0.6 s 接管（滚转已基本收敛） */
+/* 录制结束后是否重启相机继续导引：台架用，飞行用不到，默认关闭。
+ * 打开后 DONE 状态下会重新 camera_start()，实测有概率把主循环卡死。 */
+#define GUIDE_AFTER_DONE    0
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */
 
 /* 导航比、内环增益、限幅 */

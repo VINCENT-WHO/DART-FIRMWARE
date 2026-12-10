@@ -134,7 +134,8 @@ static void build_green_mask(const uint8_t *frame, const detection_region *roi)
             g = g < 0 ? 0 : (g > 255 ? 255 : g);
             b = b < 0 ? 0 : (b > 255 ? 255 : b);
             green_mask[i + k] = (g >= DART_DET_G_MIN &&
-                2 * g - r - b >= 2 * DART_DET_GREEN_EXCESS_MIN) ? 255 :
+                2 * g - r - b >= 2 * DART_DET_GREEN_EXCESS_MIN &&
+                ((DART_DET_CHROMA_CR_MAX == 0) || (cr + 128 <= DART_DET_CHROMA_CR_MAX))) ? 255 :
                 ((y >= DART_DET_WHITE_Y_MIN &&
                   cb <= DART_DET_WHITE_CHROMA_MAX && cb >= -DART_DET_WHITE_CHROMA_MAX &&
                   cr <= DART_DET_WHITE_CHROMA_MAX && cr >= -DART_DET_WHITE_CHROMA_MAX)
@@ -322,6 +323,13 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         /* 面积达标的候选直接通过（与原算法一致）；面积不足时改看峰值信噪比，
          * 只有相对局部背景足够突出才接受，避免把远距离小光斑全部丢掉。 */
         if (pixels < DART_DET_AREA_MIN && !snr_accept(frame, bx, by, bw, bh)) goto candidate_done;
+        /* 闸3（新增）：长条排除。荧光灯管这类细长亮条长宽比很大，
+         * 面积也大；圆点目标不受影响。任一宏为 0 时关闭。 */
+        if (DART_DET_ASPECT_MAX && pixels >= DART_DET_ASPECT_AREA_MIN) {
+            int long_side  = bw > bh ? bw : bh;
+            int short_side = bw > bh ? bh : bw;
+            if (short_side > 0 && long_side >= DART_DET_ASPECT_MAX * short_side) goto candidate_done;
+        }
         timing_next(clock, DET_TIME_SCORE);
         if (pixels <= best_area) goto candidate_done;
         best_area = pixels;

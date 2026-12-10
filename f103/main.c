@@ -144,12 +144,14 @@ void TIM3_IRQHandler(void){
     guide_w[0] = F103_GUIDE_TEST_WY10;
     guide_w[1] = F103_GUIDE_TEST_WZ10;
 #endif
+    /* H750 报 DONE（LED 5）= 录制与保存都已结束：四路回中立，导引和滚转都停。 */
+    unsigned done_now = (led_state == 5u);
 #if F103_ROLL_ENABLE
     /* 触发计时放在分支之外累加，保证"1.3s"的判定与是否接管无关。 */
     if(roll_armed && roll_since_arm<100000u) roll_since_arm++;
 #endif
 #if F103_GUIDE_ENABLE
-    if(guide_now){
+    if(guide_now && !done_now){
         /* 导引内环（1 kHz，力矩分配版）：
          *   α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
          * B⁺ 来自 CFD（17 m/s），系数表已含 15µs/° 与惯量，单位 0.01µs 每 0.1°/s。 */
@@ -186,11 +188,16 @@ void TIM3_IRQHandler(void){
         }
     }
 #endif
+    /* DONE 之后：四路锁中立，不再进入任何控制。 */
+    if(done_now){
+        volatile uint32_t *cc=&TIM2->CCR1;
+        for(unsigned i=0;i<4;i++) cc[i]=control.pulses[i];
+    }
     /* 滚转速率闭环（PD）：u = kp·ωx + kd·dωx/dt，四路同向偏置；触发前保持中立。
      * D 项 = (快低通 − 慢低通) / τ，等价于对 ωx 做一阶滤波后的微分。
      * CCR 带预装载，下个 PWM 周期生效。F103_ROLL_ENABLE=0 时整段编译掉。 */
 #if F103_ROLL_ENABLE
-    if(!guide_now && gyro_ok&&pwm_on){
+    if(!guide_now && !done_now && gyro_ok&&pwm_on){
         int32_t wx10=((int32_t)s.gyro[0]*5000)/32768; /* ±500°/s，0.1°/s 单位 */
         if(!roll_armed){
             /* 触发判据与记录程序一致：三轴加速度合量 >1.5g，连续 20ms。 */

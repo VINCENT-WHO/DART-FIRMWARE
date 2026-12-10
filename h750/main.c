@@ -890,8 +890,8 @@ int main(void)
             state = USB_READER; send_led();
         }
         if (state == WAIT_BOOT && !auto_disabled && HAL_GetTick() - boot_tick >= 2500) prepare_session(0, 1, 1);
-        /* 录制结束后继续导引：重启相机，只做检测 + 导引，不写卡、不编码。
-         * 这样"录制完成"后（比如台架测试超过 10 s）舵面仍然跟随目标。 */
+        /* 录制结束后继续导引（默认关闭）：台架观察用，飞行用不到。 */
+#if GUIDE_AFTER_DONE
         if (state == DONE && camera_mode && !usb_tf_connected()) {
             if (!camera_running) { if (camera_start() == 0) camera_running = 1; }
             if (camera_running) {
@@ -903,6 +903,7 @@ int main(void)
                 }
             }
         }
+#endif
         if (state == PREPARING || state == ARMED || state == RECORDING) {
             drain_imu();
             const uint8_t *bytes; uint32_t n, time; int slot = camera_mode ? camera_take(&bytes, &n, &time) : -1;
