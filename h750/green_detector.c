@@ -325,11 +325,13 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         if (pixels < DART_DET_AREA_MIN && !snr_accept(frame, bx, by, bw, bh)) goto candidate_done;
         /* 闸3（新增）：长条排除。荧光灯管这类细长亮条长宽比很大，
          * 面积也大；圆点目标不受影响。任一宏为 0 时关闭。 */
-        if (DART_DET_ASPECT_MAX && pixels >= DART_DET_ASPECT_AREA_MIN) {
+#if DART_DET_ASPECT_MAX
+        if (DART_DET_ASPECT_APPLIES(pixels)) {
             int long_side  = bw > bh ? bw : bh;
             int short_side = bw > bh ? bh : bw;
             if (short_side > 0 && long_side >= DART_DET_ASPECT_MAX * short_side) goto candidate_done;
         }
+#endif
         timing_next(clock, DET_TIME_SCORE);
         if (pixels <= best_area) goto candidate_done;
         best_area = pixels;

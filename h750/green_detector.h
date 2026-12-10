@@ -29,18 +29,23 @@
  * 使面积恢复为整个光斑。只影响面积，不改变绿色阈值本身。 */
 #define DART_DET_WHITE_Y_MIN 200
 #define DART_DET_WHITE_CHROMA_MAX 24   /* |Cb-128| 与 |Cr-128| 都 <= 该值 */
-#define DART_DET_WHITE_PASSES 4        /* 最多向外扩展的像素层数，防止无限吞并 */
+#define DART_DET_WHITE_PASSES 0        /* 0=不做白芯并入（避免把灯管吸成大目标） */
 #define DART_DET_WHITE_MARK 128u       /* 掩膜内的"白色候选"标记 */
 #define DART_DET_AREA_MAX (DART_DET_PIXELS * 8u / 100u)
 /* ROI每侧至少扩展10像素；更大目标仍按原尺寸1/4扩展，最后裁到图像边界。 */
 #define DART_DET_ROI_MIN_PADDING 10
 /* 闸1：色度判据（新增，与原有条件相与）。真绿光 Cr 明显低于 128，白光≈128。
  * Cr = (p[..]-128)+128，即 YUV 中的 Cr 原始值；0 表示关闭该判据。 */
-#define DART_DET_CHROMA_CR_MAX 110
+#define DART_DET_CHROMA_CR_MAX 0      /* 0=关闭（真目标 Cr≈138，110 会全漏） */
 /* 闸3：长条排除（新增）。长宽比 >= 该值且面积够大时判为灯管之类的干扰；
  * 0 表示关闭。面积门槛避免误伤远处小目标。 */
 #define DART_DET_ASPECT_MAX 4
-#define DART_DET_ASPECT_AREA_MIN 500u
+#define DART_DET_ASPECT_AREA_MIN 0u    /* 0=长宽比对所有面积生效 */
+#if DART_DET_ASPECT_AREA_MIN > 0
+#define DART_DET_ASPECT_APPLIES(px) ((px) >= DART_DET_ASPECT_AREA_MIN)
+#else
+#define DART_DET_ASPECT_APPLIES(px) (1)
+#endif
 
 /* 一次检测的结果；坐标为像素单位，原点在图像左上，X 向右、Y 向下。
  * 质心使用16位小数的定点信息（Q16），统计绿色连通域内像素。 */

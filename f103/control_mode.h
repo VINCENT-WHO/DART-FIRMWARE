@@ -50,7 +50,7 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_GUIDE_ENABLE 1   /* 1=允许导引接管（1.3s 后关滚转） */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
  * Kw 取理论最大值：一阶环 + 纯延迟，相位裕度 45° → K·τ = π/4，τ≈55ms。 */
-#define F103_GUIDE_KW_PITCH_Q4 229 /* 俯仰内环 14.3 /s，Q4（理论最大） */
+#define F103_GUIDE_KW_PITCH_Q4 160 /* 俯仰内环 10.0 /s，Q4（比理论最大降 30%） */
 #define F103_GUIDE_KW_YAW_Q4 916   /* 偏航内环 57.2 /s = 14.3×4，补偿偏航效率不足 */
 #define F103_GUIDE_V10  100        /* 假设速度 10.0 m/s（单位 0.1 m/s） */
 #define F103_GUIDE_TIMEOUT_US 100000u
