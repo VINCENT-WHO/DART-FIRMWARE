@@ -19,17 +19,17 @@ static void reset(void)
 }
 int main(void)
 {
-    assert(DART_CAMERA_EXPOSURE_LINES==152);
-    assert(DART_CAMERA_EXPOSURE_RAW==0x980);
-    assert(DART_CAMERA_EXPOSURE_NS==2995666);
-    assert(DART_CAMERA_GAIN_RAW==0x10);
+    assert(DART_CAMERA_EXPOSURE_LINES==122);
+    assert(DART_CAMERA_EXPOSURE_RAW==0x7A0);
+    assert(DART_CAMERA_EXPOSURE_NS==2404416);
+    assert(DART_CAMERA_GAIN_RAW==0x40);
     for (unsigned mode=0; mode<256; ++mode) {
         reset();regs[0x3503]=mode;
         regs[0x350a]=3;regs[0x350b]=0xff; /* 先前自动增益不能残留。 */
         assert(camera_apply_fixed_exposure(read_reg,write_reg)==0);
         assert(regs[0x3503]==(mode|3u) && writes==6);
-        assert(regs[0x3500]==0 && regs[0x3501]==9 && regs[0x3502]==0x80);
-        assert(regs[0x350a]==0 && regs[0x350b]==0x10);
+        assert(regs[0x3500]==0 && regs[0x3501]==0x07 && regs[0x3502]==0xA0);
+        assert(regs[0x350a]==0 && regs[0x350b]==0x40);
         assert(camera_verify_fixed_exposure(read_reg)==0);
         regs[0x3503]&=~2u; /* 自动增益意外重启必须被回读检查发现。 */
         assert(camera_verify_fixed_exposure(read_reg)==-1);
@@ -47,6 +47,6 @@ int main(void)
         assert(writes==i);
     }
     reset();fail_read=0x3503;assert(camera_apply_fixed_exposure(read_reg,write_reg)==-1 && writes==0);
-    puts("PASS: 3ms exposure/fixed 1x gain/manual bits preserved/register readback/failure propagation");
+    puts("PASS: 2.4ms exposure/fixed 4x gain/manual bits preserved/register readback/failure propagation");
     return 0;
 }

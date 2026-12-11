@@ -20,10 +20,13 @@ int dart_trigger_update(dart_trigger *state, const dart_imu *sample)
 {
     int valid = (sample->flags & IMU_ACCEL_VALID) &&
                 !(sample->flags & (IMU_SPI_ERROR | IMU_SCHEDULE_LATE));
-    /* 用整数平方比较，避免引入浮点开方，也避免把 2g 误当成扣重力后的 2g。 */
-    uint64_t measured = norm_squared(sample->accel) * 24000ull * 24000ull;
-    uint64_t threshold = (uint64_t)DART_AUTO_THRESHOLD_MG *
-                         DART_AUTO_THRESHOLD_MG * 32768ull * 32768ull;
+    /* 只看单轴加速度绝对值，避免装机方向与合量抵消带来的歧义：
+     * 24 g 满量程对应 32768 LSB，所以 mg = raw * 24000 / 32768。
+     * 用整数乘法比较，避免浮点开方。 */
+    int32_t axis_raw = sample->accel[DART_AUTO_TRIGGER_AXIS];
+    if (axis_raw < 0) axis_raw = -axis_raw;
+    uint64_t measured = (uint64_t)axis_raw * 24000ull;
+    uint64_t threshold = (uint64_t)DART_AUTO_THRESHOLD_MG * 32768ull;
     if (!valid || measured <= threshold) {
         state->above = 0;
         state->have_last = 0;

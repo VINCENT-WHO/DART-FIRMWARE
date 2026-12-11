@@ -21,10 +21,12 @@ enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
 /* 四路舵机中点（零位）脉宽，单位 µs，由逐路实测确定（本轮标定结果）。
  * 标定关系：每 75 µs 约 5°，即 15 µs/°（按度数给舵偏时用这个换算）。
  * 修改这四个值后必须重新编译并烧录控制板；正常模式上电即锁定到这四个值。 */
-#define F103_NEUTRAL_US_1 1540u    /* 1号中立点（已定标） */
-#define F103_NEUTRAL_US_2 1400u    /* 2号中立点（已定标） */
-#define F103_NEUTRAL_US_3 1400u    /* 3号中立点（已定标） */
-#define F103_NEUTRAL_US_4 1580u    /* 4号中立点（已定标） */
+#define F103_NEUTRAL_US_1 1500u    /* 1号中立点（统一 1500） */
+#define F103_NEUTRAL_US_2 1500u    /* 2号中立点（统一 1500） */
+#define F103_NEUTRAL_US_3 1500u    /* 3号中立点（统一 1500） */
+#define F103_NEUTRAL_US_4 1500u    /* 4号中立点（统一 1500） */
+/* 触发判据：X 轴加速度绝对值 >3g，连续 20ms。±24g 量程 32768 LSB -> 3g = 4096。 */
+#define F103_TRIGGER_AXIS_LSB 4096
 static const uint32_t f103_neutral_us[4] = {
     F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
 };

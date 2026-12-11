@@ -28,7 +28,9 @@ static dart_detection check(int found)
     uint32_t sum=0;
     for(unsigned i=0;i<DET_TIME_COUNT;i++)sum+=timing.stage_us[i];
     assert(sum==(calls-1)*7);
-    assert(timing.stage_us[DET_TIME_INIT]==7 && timing.stage_us[DET_TIME_MASKS]==7);
+    /* 未检出时会重建掩膜再做小目标扫描，MASKS/SCAN 各多一个计时区间。 */
+    assert(timing.stage_us[DET_TIME_INIT]==7);
+    assert(timing.stage_us[DET_TIME_MASKS]==(found?7u:14u));
     assert(timing.stage_us[DET_TIME_MEDIAN_GREEN]==7 && timing.stage_us[DET_TIME_SCAN]>0);
     uint32_t previous=calls;
     det_reset_tracking();
@@ -46,7 +48,9 @@ int main(void)
     rect(60,60,20,20,29,255,107);check(0);
     rect(60,60,20,20,59,94,85);check(0); /* 深绿G约101 */
     rect(60,60,20,20,180,124,124);check(0); /* G与R/B太接近 */
-    blank();green(80,80,4,10);check(0); /* 中值后36像素 */
+    /* AREA_MIN 已改为 10，中值后 36 像素的小光斑应当检出。 */
+    blank();green(80,80,4,10);
+    dart_detection small=check(1);assert(small.area_q8==36*256);
     blank();green(80,80,4,11);
     dart_detection a=check(1);assert(a.area_q8==40*256);
     assert(a.center_x_q16==81*65536+32768 && a.center_y_q16==85*65536);
@@ -58,8 +62,10 @@ int main(void)
     blank();green(0,0,10,10);a=check(1);assert(a.box_x==0 && a.box_y==0);
     blank();green(100,100,20,20);rect(106,106,8,8,255,128,128);a=check(1);
     assert(a.area_q8==336*256 && a.center_x_q16==109*65536+32768);
-    /* 绿色长条只做面积筛选，不再执行长宽比/圆度判定。 */
-    blank();green(10,100,100,4);a=check(1);assert(a.area_q8==396*256);
+    /* 长宽比闸（DART_DET_ASPECT_MAX=4）对所有面积生效：25:1 的长条被排除。 */
+    blank();green(10,100,100,4);check(0);
+    /* 3:1 仍在阈值内，照常检出。 */
+    blank();green(10,100,30,10);a=check(1);assert(a.area_q8==296*256);
     /* 满图大区域不能因栈满拆成假目标；大区域旁边的小目标也不能丢掉。 */
     green(0,0,DART_DET_WIDTH,DART_DET_HEIGHT);check(0);
     blank();green(0,0,200,180);green(280,200,10,10);a=check(1);assert(a.box_x==280);

@@ -585,7 +585,7 @@ static void write_info(void)
     int n = snprintf(text, sizeof(text),
         "\xEF\xBB\xBF" "DART 自动记录器 " DART_RECORDING_VERSION "\r\n"
         "会话编号：%lu\r\n启动方式：%s\r\n结果：%s\r\n"
-        "触发阈值：三轴加速度合量严格大于 " DART_AUTO_THRESHOLD_TEXT "，连续至少20ms。\r\n"
+        "触发阈值：X 轴（机体长轴）加速度绝对值严格大于 " DART_AUTO_THRESHOLD_TEXT "，连续至少20ms。\r\n"
         "采集时间：触发确认后10秒；IMU另保留至多约0.2秒触发前数据。\r\n"
         "触发时刻：F103=%lu us；H750接收=%lu us（各自开机计时，无真实日期）。\r\n"
         "录像：320x240 MJPEG（机内逐帧绿灯检测，画外接矩形并标注中心）；保存帧数=%lu，JPEG编码失败=%lu。\r\n"

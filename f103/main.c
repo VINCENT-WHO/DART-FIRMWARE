@@ -200,12 +200,12 @@ void TIM3_IRQHandler(void){
     if(!guide_now && !done_now && gyro_ok&&pwm_on){
         int32_t wx10=((int32_t)s.gyro[0]*5000)/32768; /* ±500°/s，0.1°/s 单位 */
         if(!roll_armed){
-            /* 触发判据与记录程序一致：三轴加速度合量 >1.5g，连续 20ms。 */
+            /* 触发判据与记录程序一致：X 轴（机体长轴）加速度绝对值 >3g，连续 20ms。
+             * ±24g 量程对应 32768 LSB，3g = 4096 LSB。 */
             if(accel_ok){
-                int64_t n2=(int64_t)s.accel[0]*s.accel[0]
-                          +(int64_t)s.accel[1]*s.accel[1]
-                          +(int64_t)s.accel[2]*s.accel[2];
-                if(n2>4194304LL){ if(roll_above<1000u)roll_above++; } else roll_above=0;
+                int32_t ax=s.accel[0];
+                if(ax<0)ax=-ax;
+                if(ax>F103_TRIGGER_AXIS_LSB){ if(roll_above<1000u)roll_above++; } else roll_above=0;
                 if(roll_above>=20u){
                     roll_armed=1;roll_since_arm=0;
                     roll_lp=0;roll_slow=0;roll_acc=0;roll_integ=0;
