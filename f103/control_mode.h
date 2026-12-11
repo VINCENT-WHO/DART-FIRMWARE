@@ -36,7 +36,7 @@ static const uint32_t f103_neutral_us[4] = {
  *   单位：kp µs/(°/s)（Q4），kd µs/(°/s²)（Q8），Ki µs/度（Q8）。 */
 #define F103_ROLL_ENABLE 1        /* 1=前段滚转控制，导引接管后自动让位 */
 #define F103_ROLL_KP_Q4 96        /* 6.0 µs/(°/s) */
-#define F103_ROLL_KD_Q8 8         /* 0.03125 µs/(°/s²)，加大阻尼抑制超调 */
+#define F103_ROLL_KD_Q8 5         /* 0.02 µs/(°/s²)，降高频抖震 */
 #define F103_ROLL_KI_Q8 1792      /* 7.0 µs/度（与 REC00182 一致） */
 #define F103_ROLL_LIMIT_US 225    /* 单路最大偏置 15° */
 #define F103_ROLL_INT_LIMIT 150000 /* 积分累积限 ±15°（约 ±30 µs） */
@@ -47,7 +47,7 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_ROLL_ACC_SHIFT 2     /* 加速度再平滑，约 4 ms */
 #define F103_ROLL_ACC_LIMIT 1000  /* 加速度限幅 °/s²（D 最多贡献 50µs） */
 /* 导引：H750 发来角速度指令后直接驱动舵面；超时自动回到滚转环。 */
-#define F103_GUIDE_ENABLE 0   /* 0=全程滚转控制（本版导引不接管） */
+#define F103_GUIDE_ENABLE 1   /* 1=0.8s 后导引接管（追踪法） */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
  * Kw 取理论最大值：一阶环 + 纯延迟，相位裕度 45° → K·τ = π/4，τ≈55ms。 */
 #define F103_GUIDE_KW_PITCH_Q4 128 /* 俯仰内环 8.0 /s，Q4（再降 20%，响应放缓） */
