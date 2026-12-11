@@ -52,7 +52,7 @@ static const uint32_t f103_neutral_us[4] = {
  * Kw 取理论最大值：一阶环 + 纯延迟，相位裕度 45° → K·τ = π/4，τ≈55ms。 */
 #define F103_GUIDE_KW_PITCH_Q4 128 /* 俯仰内环 8.0 /s，Q4（再降 20%，响应放缓） */
 #define F103_GUIDE_KW_YAW_Q4 916   /* 偏航内环 57.2 /s = 14.3×4，补偿偏航效率不足 */
-#define F103_GUIDE_V10  100        /* 假设速度 10.0 m/s（单位 0.1 m/s） */
+#define F103_GUIDE_V10  170        /* 实测初速 17.0 m/s（单位 0.1 m/s），与 CFD 标定速度一致 */
 #define F103_GUIDE_TIMEOUT_US 100000u
 #define F103_GUIDE_MAX_US 225
 /* 斜率限制 3 µs/ms（20ms 内最多 60 µs），抑制舵机抖动。 */

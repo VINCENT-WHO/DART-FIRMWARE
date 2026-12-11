@@ -36,7 +36,7 @@
 
 /* 相机光轴相对镖体轴的俯仰安装角（光轴朝下为正，单位度）。
  * 目前未标定，先取 0；装好后实测再改。 */
-#define GUIDE_CAM_TILT_DEG  0.0f
+#define GUIDE_CAM_TILT_DEG  10.0f
 
 
 
