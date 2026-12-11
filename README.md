@@ -152,6 +152,11 @@ JPEG检查为独立可选项，不包含在默认入口中：`python tests/verif
 | `tools/servo_calibrate.ps1` | 舵偏角标定的 PWM 输出工具 |
 | `tools/servo_neutral.ps1` | 四路舵机回中（1500 微秒），用于安装零位 |
 
+## 坐标系与轴定义
+
+弹体 +X（机头）、+Y（左）、+Z（上）的约定、IMU 轴对应关系、舵面编号与符号，
+见 [docs/坐标系与轴定义.md](docs/坐标系与轴定义.md)。
+
 ## 离线记录校验
 
 解码会重写 `imu.csv`、`frames.csv`、`clock_sync.csv`，没有记录的表也保留表头，因此复用输出目录不会混入上一次的数据。
