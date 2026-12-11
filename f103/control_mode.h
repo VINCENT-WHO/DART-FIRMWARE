@@ -23,7 +23,7 @@ enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
  * 修改这四个值后必须重新编译并烧录控制板；正常模式上电即锁定到这四个值。 */
 #define F103_NEUTRAL_US_1 1500u    /* 1号中立点（统一 1500） */
 #define F103_NEUTRAL_US_2 1500u    /* 2号中立点（统一 1500） */
-#define F103_NEUTRAL_US_3 1500u    /* 3号中立点（统一 1500） */
+#define F103_NEUTRAL_US_3 1575u    /* 3号实测中立点（其余 1500） */
 #define F103_NEUTRAL_US_4 1500u    /* 4号中立点（统一 1500） */
 /* 触发判据：X 轴加速度绝对值 >3g，连续 20ms。±24g 量程 32768 LSB -> 3g = 4096。 */
 #define F103_TRIGGER_AXIS_LSB 4096

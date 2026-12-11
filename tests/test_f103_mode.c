@@ -24,7 +24,8 @@ static void normal_lifecycle(void)
     f103_control c; f103_control_init(&c, F103_MODE_NORMAL);
     dart_imu_session s = {0}; dart_imu sample = {0};
     assert(c.mode == F103_MODE_NORMAL && c.pwm_requested && c.imu_requested);
-    for (unsigned i = 0; i < 4; ++i) assert(c.pulses[i] == 1500);
+    /* 中立点逐路不同（ch3 实测 1575），直接与配置表比对。 */
+    for (unsigned i = 0; i < 4; ++i) assert(c.pulses[i] == f103_neutral_us[i]);
     assert(!f103_control_poll(&c, 13000));
     assert(!f103_control_poll(&c, UINT32_MAX));
     assert(!f103_control_poll(&c, 100));
