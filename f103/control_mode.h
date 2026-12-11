@@ -36,7 +36,7 @@ static const uint32_t f103_neutral_us[4] = {
  *   单位：kp µs/(°/s)（Q4），kd µs/(°/s²)（Q8），Ki µs/度（Q8）。 */
 #define F103_ROLL_ENABLE 1        /* 1=前段滚转控制，导引接管后自动让位 */
 #define F103_ROLL_KP_Q4 96        /* 6.0 µs/(°/s) */
-#define F103_ROLL_KD_Q8 5         /* 0.02 µs/(°/s²)，降高频抖震 */
+#define F103_ROLL_KD_Q8 8         /* 0.03125 µs/(°/s²)，加大阻尼抑制超调 */
 #define F103_ROLL_KI_Q8 1792      /* 7.0 µs/度（与 REC00182 一致） */
 #define F103_ROLL_LIMIT_US 225    /* 单路最大偏置 15° */
 #define F103_ROLL_INT_LIMIT 150000 /* 积分累积限 ±15°（约 ±30 µs） */
