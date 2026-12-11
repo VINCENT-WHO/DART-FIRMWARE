@@ -1,9 +1,21 @@
 from pathlib import Path
-import csv,json,os,shutil,struct,subprocess,sys,tempfile
+import argparse,csv,json,os,shutil,struct,subprocess,sys,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from wire import encode,decode,records,signed_delta
 from decode_log import decode_file
+parser=argparse.ArgumentParser(description='Run host-side checks without accessing a board.')
+parser.add_argument('--tools-only',action='store_true',help='Run only offline Python tool and packaging regression tests; no GCC required.')
+args=parser.parse_args()
+tool_suite=unittest.defaultTestLoader.discover(str(ROOT/'tests'),pattern='test_*.py')
+if not tool_suite.countTestCases():raise SystemExit('No offline tool regression tests found')
+tool_result=unittest.TextTestRunner(verbosity=2).run(tool_suite)
+if not tool_result.wasSuccessful():raise SystemExit(1)
+tool_status='PASS_WITH_SKIPS' if tool_result.skipped else 'PASS'
+tool_counts={'run':tool_result.testsRun,'skipped':len(tool_result.skipped)}
+if args.tools_only:
+    print(json.dumps({'result':tool_status,'offline_tools_and_package':tool_status,'python_tool_tests':tool_counts,'firmware_host_tests':'NOT RUN','hardware':'NOT RUN'},indent=2))
+    raise SystemExit(0)
 out=ROOT/'build/tests';out.mkdir(parents=True,exist_ok=True)
 cc=shutil.which('gcc')
 if not cc:raise SystemExit('Host GCC required for C protocol validation')
@@ -88,5 +100,8 @@ report={'result':'PASS','c_randomized_cases':10000,'python_wire_lengths':81,'crc
 report['roi_bounds_halo_motion_reacquire_reset']='PASS'
 report['green_ekf_model_covariance_time_missing_gate_log']='PASS'
 report['f103_modes_pwm_imu_timeouts_and_h750_continuous_stream_session']='PASS'
+report['offline_tools_and_package']=tool_status
+report['python_tool_tests']=tool_counts
+report['result']='PASS' if avi_result=='PASS' and tool_status=='PASS' else 'PASS_WITH_SKIPS'
 (out/'validation.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
 print(json.dumps(report,indent=2))

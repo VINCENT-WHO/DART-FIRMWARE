@@ -3,6 +3,15 @@ from pathlib import Path
 import argparse,csv,json,struct,re
 from wire import records,signed_delta
 IMU=struct.Struct('<III6hHHI')
+CSV_FIELDS={
+    'imu.csv': ('sequence','time_from_trigger_s','f1_time_us','h7_rx_us','h7_estimated_sample_us',
+        'gyro_x_dps','gyro_y_dps','gyro_z_dps','acc_x_g','acc_y_g','acc_z_g',
+        'accel_sensor_time_24bit','flags','gyro_valid','accel_valid','gyro_fresh','accel_fresh',
+        'spi_error','late','missed_ticks'),
+    'frames.csv': ('index','h7_frame_end_us','jpeg_bytes','camera_completed_counter'),
+    'clock_sync.csv': ('h7_sent_us','f1_us','h7_received_us','rtt_us'),
+}
+FINAL_EVENT=re.compile(r'FINAL failed=([0-9]+)(?: [A-Za-z_][A-Za-z0-9_]*=[^ ]+)*')
 def decode_file(path,out):
     path=Path(path);out=Path(out);out.mkdir(parents=True,exist_ok=True)
     packets,errors,truncated=records(path.read_bytes())
@@ -38,12 +47,16 @@ def decode_file(path,out):
           'accel_sensor_time_24bit':st,'flags':flags,'gyro_valid':bool(flags&1),'accel_valid':bool(flags&2),
           'gyro_fresh':bool(flags&8),'accel_fresh':bool(flags&4),'spi_error':bool(flags&16),'late':bool(flags&32),'missed_ticks':missed})
     for filename,data in [('imu.csv',rows),('frames.csv',frames),('clock_sync.csv',sync)]:
-        if data:
-            with (out/filename).open('w',newline='',encoding='utf-8-sig') as f:
-                writer=csv.DictWriter(f,fieldnames=list(data[0]));writer.writeheader();writer.writerows(data)
-    complete=any(e['text'].startswith('FINAL failed=') for e in events)
+        # Replace this tool's tables, including empty ones, when reusing an output directory.
+        with (out/filename).open('w',newline='',encoding='utf-8-sig') as f:
+            writer=csv.DictWriter(f,fieldnames=CSV_FIELDS[filename]);writer.writeheader();writer.writerows(data)
+    final_failed=None
+    for event in events:
+        match=FINAL_EVENT.fullmatch(event['text'])
+        if match:final_failed=int(match[1])
+    complete=final_failed is not None
     summary={'source':str(path),'trigger':trigger,'imu_samples':len(rows),'video_frames_logged':len(frames),'crc_or_format_errors':errors,'session_closed_marker':complete,
-             'truncated_tail':truncated,'imu_sequence_gaps':gaps,'sync_pairs':len(sync),'best_sync':best,'events':events,
+             'final_failed':final_failed,'truncated_tail':truncated,'imu_sequence_gaps':gaps,'sync_pairs':len(sync),'best_sync':best,'events':events,
              'timing_note':'Sync midpoint is an estimate; RTT/2 bounds transport asymmetry only. Frame timestamp is DMA/frame end, not exposure time.',
              'axes_note':'Raw sensor axes; board-to-airframe mounting rotation and calibration are not yet applied.'}
     (out/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')

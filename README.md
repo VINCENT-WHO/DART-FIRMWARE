@@ -2,7 +2,7 @@
 
 制导飞镖镖体固件：F103 负责读取 IMU，H750 负责相机、机载绿灯识别和 TF 卡记录。上电后待机，检测到发射加速度后自动记录约 10 秒，落地后用 USB 读卡器取出文件。
 
-正常固件上电后F103持续输出四路50 Hz、1500 μs舵机PWM，并持续采样、发送IMU；H750独立决定是否记录。当前没有姿态闭环。调试模式需单独构建调试固件，不由电脑命令切换。模式标志、命令发送方和测试说明见 [F103控制板模式与通信](docs/F103控制板模式与通信.md)。
+正常固件上电后F103持续输出PWM，并持续采样、发送IMU；H750独立决定是否记录。各路PWM初值由 `f103/control_mode.h` 中的配置决定，当前源码还包含控制相关逻辑，不能将运行中的PWM描述为始终固定1500 μs。正常/调试模式由编译配置决定，串口不能切换。模式、通信和测试范围见 [F103控制板模式与通信](docs/F103控制板模式与通信.md)。
 
 ## 功能
 
@@ -131,7 +131,15 @@ Ozone 调试工程：
 python tests/run_tests.py
 ```
 
-这会验证协议编解码、AVI 头、自动触发、耗时记录容量、RGB识别合成输入和固定曝光寄存器逻辑。识别和 JPEG 的验证脚本列在 [docs/识别程序说明.md](docs/识别程序说明.md) 里。
+默认入口先运行离线工具与打包的Python回归测试，再验证协议编解码、AVI头、自动触发、耗时记录容量、RGB识别合成输入和固定曝光寄存器逻辑。它不进行ARM固件交叉编译、链接布局检查或硬件测试。Pillow/OpenCV缺失时，AVI解码检查标记为 `NOT RUN`，汇总结果为 `PASS_WITH_SKIPS`。
+
+仅运行离线工具与打包回归测试时，无需gcc或图像库：
+
+```powershell
+python tests/run_tests.py --tools-only
+```
+
+JPEG检查为独立可选项，不包含在默认入口中：`python tests/verify_hw_jpeg.py` 检查适配层回调和输入重排，需要主机gcc及NumPy；`python tests/verify_jpeg_encoder.py --out build/jpeg-reference-check` 检查软件参考编码器，需要Windows主机gcc、NumPy和OpenCV，输出目录必须为空。识别验证说明见 [docs/识别程序说明.md](docs/识别程序说明.md)。
 
 这些测试只说明算法在给定输入下的行为。实际检出率和帧耗时以飞行记录里的 `DETECT.CSV` 和 `TIMING.CSV` 为准。
 
@@ -143,3 +151,25 @@ python tests/run_tests.py
 | `tools/validate_capture.py` | 检查一次实际记录的 DLG 和 AVI |
 | `tools/servo_calibrate.ps1` | 舵偏角标定的 PWM 输出工具 |
 | `tools/servo_neutral.ps1` | 四路舵机回中（1500 微秒），用于安装零位 |
+
+## 离线记录校验
+
+解码会重写 `imu.csv`、`frames.csv`、`clock_sync.csv`，没有记录的表也保留表头，因此复用输出目录不会混入上一次的数据。
+
+默认校验配对的日志和录像：要求有IMU样本、视频帧记录和对应AVI，且录像可解码、帧数一致；缺少OpenCV会报告视频未验证，不能判定通过。
+
+```powershell
+python tools/validate_capture.py path/to/IMU.DLG --out build/capture-check
+```
+
+仅检查日志时显式指定 `--mode log-only`；此模式仍要求IMU样本和成功的最终结束标记，报告会注明未验证录像。校验退出码：0通过，1检查未通过，2参数或文件读写错误。详细原因保存在输出目录的 `capture_validation.json`。
+
+## 打包交付
+
+打包前用 `--build-dir` 选择一套构建结果，默认为 `build/native`；`--targets` 可只选择一个目标。每个目标必须有与BIN的芯片型号、长度和SHA256一致的 `manifest.json`。
+
+```powershell
+python tools/package.py --build-dir build/native --output build/packages/release.zip
+```
+
+交付包包含Git跟踪的源码、所选目标的产物及包内 `release.json`；所选产物统一放在 `dart_firmware/build/selected/`。本机配置、依赖缓存、其他构建目录、仓库父目录中的备份及外部文档不会自动收录。新增源码需先纳入Git跟踪，才会进入交付包。校验失败时不会替换已有交付包。
