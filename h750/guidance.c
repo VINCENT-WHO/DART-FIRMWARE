@@ -37,7 +37,7 @@ static void kf2_update(kf2 *k, float meas, float r)
 static kf2 k_los_yaw, k_los_pitch, k_range;
 static float los_lp[2];          /* 视线角低通状态（rad） */
 static uint32_t lost_us;         /* 连续丢目标累计时间 */
-static float speed_mps = GUIDE_V0;
+
 static int   primed;
 void guide_reset(guide_state *g)
 {
@@ -47,7 +47,6 @@ void guide_reset(guide_state *g)
     kf2_init(&k_range, 1.0f, 1.0f);
     los_lp[0] = los_lp[1] = 0.0f;
     lost_us = 0;
-    speed_mps = GUIDE_V0;
     primed = 0;
 }
 
@@ -62,8 +61,6 @@ int guide_step(guide_state *g)
     if (dt < 0.005f) dt = 0.005f;
     if (dt > 0.060f) dt = 0.060f;
 
-    /* 速度：轴向加速度积分，带上下限（也用于把加速度指令换成转弯率）。 */
-    speed_mps = clampf(speed_mps + g->acc_x_mps2 * dt, GUIDE_V_MIN, GUIDE_V_MAX);
 
     /* 先做预测，再按本帧是否有测量做更新。 */
     kf2_predict(&k_los_yaw, dt, 1e-7f, 1e-5f);
@@ -103,7 +100,6 @@ int guide_step(guide_state *g)
     g->range_m = k_range.x0;
     /* 径向速度 x1：接近时为正（距离减小 → x1 = -dr/dt，卡尔曼里 x1 是 dr/dt） */
     g->vc_mps = -k_range.x1;
-    g->speed_mps = speed_mps;
     g->los_rate_yaw = k_los_yaw.x1;
     g->los_rate_pitch = k_los_pitch.x1;
 
@@ -126,25 +122,11 @@ int guide_step(guide_state *g)
     }
     lost_us = 0;
 
-    /* 追踪法：ω_ref = Kq · q（q 为视线角，已低通 + 卡尔曼滤波）。
+    /* 追踪法：ω_ref = Kq · q（q 为视线角，经卡尔曼滤波）。
      * 右偏为正 → 绕 +Z 负角速度，所以 yaw 通道取负号；抬头为正。 */
     const float r2d = 57.2957795f;
-#if GUIDE_LAW_PURSUIT
     float w_ref_yaw = -GUIDE_KQ * k_los_yaw.x0 * r2d;
     float w_ref_pitch = GUIDE_KQ * k_los_pitch.x0 * r2d;
-#else
-    /* 比例导引：a = N · Vc · λ̇，再折算成转弯角速度。 */
-    float vc = (GUIDE_BENCH_VC > 0.0f) ? GUIDE_BENCH_VC : clampf(g->vc_mps, 0.5f, 40.0f);
-    float a_yaw = clampf(GUIDE_N * vc * k_los_yaw.x1, -GUIDE_ACC_MAX, GUIDE_ACC_MAX);
-    float a_pitch = clampf(GUIDE_N * vc * k_los_pitch.x1, -GUIDE_ACC_MAX, GUIDE_ACC_MAX);
-    g->a_yaw = a_yaw; g->a_pitch = a_pitch;
-    float w_ref_yaw = -a_yaw / speed_mps * r2d;
-    float w_ref_pitch = a_pitch / speed_mps * r2d;
-#endif
-    if (GUIDE_POINT_K > 0.0f) {
-        w_ref_yaw += -GUIDE_POINT_K * k_los_yaw.x0 * r2d;
-        w_ref_pitch += GUIDE_POINT_K * k_los_pitch.x0 * r2d;
-    }
 
     /* 输出角速度指令（0.1 °/s）。内环在 F103 上以 1 kHz 用陀螺闭环，
      * 视觉的 20 ms 延迟因此只作用于慢速外环，不进入内环。 */

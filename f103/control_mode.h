@@ -44,20 +44,16 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_ROLL_DIFF_SHIFT 4    /* 微分用慢低通，时间常数 2^4 = 16 ms */
 #define F103_ROLL_ACC_SHIFT 2     /* 加速度再平滑，约 4 ms */
 #define F103_ROLL_ACC_LIMIT 1000  /* 加速度限幅 °/s²（D 最多贡献 50µs） */
-/* 触发后到这个时刻滚转环完全关闭（四路回中立），之后只由导引接管。 */
-#define F103_ROLL_OFF_MS 1300u
-/* 比例导引：H750 发来四路偏置后直接驱动舵面；超时自动回到滚转环。 */
-#define F103_GUIDE_ENABLE 1   /* 1=允许导引接管（1.3s 后关滚转） */
+/* 导引：H750 发来角速度指令后直接驱动舵面；超时自动回到滚转环。 */
+#define F103_GUIDE_ENABLE 0   /* 0=全程滚转控制（本版导引不接管） */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
  * Kw 取理论最大值：一阶环 + 纯延迟，相位裕度 45° → K·τ = π/4，τ≈55ms。 */
-#define F103_GUIDE_KW_PITCH_Q4 160 /* 俯仰内环 10.0 /s，Q4（比理论最大降 30%） */
+#define F103_GUIDE_KW_PITCH_Q4 128 /* 俯仰内环 8.0 /s，Q4（再降 20%，响应放缓） */
 #define F103_GUIDE_KW_YAW_Q4 916   /* 偏航内环 57.2 /s = 14.3×4，补偿偏航效率不足 */
 #define F103_GUIDE_V10  100        /* 假设速度 10.0 m/s（单位 0.1 m/s） */
 #define F103_GUIDE_TIMEOUT_US 100000u
 #define F103_GUIDE_MAX_US 225
-/* 内环 P：δ_us = K · (ω_ref − ω)，K = 0.3°/°/s × 15µs/° = 4.5 µs/(°/s)，
- * 即 0.45 µs 每 0.1°/s；Q8 定点。斜率限制 3 µs/ms（20ms 内 60 µs）。 */
-#define F103_GUIDE_K_US_Q8 115    /* 旧等权混控增益，已不使用 */
+/* 斜率限制 3 µs/ms（20ms 内最多 60 µs），抑制舵机抖动。 */
 #define F103_GUIDE_SLEW_US 3
 #define F103_GUIDE_SIGN_PITCH 1
 /* 固定指令测试：1=忽略收到的包，用下面的常量持续驱动舵面（台架观测用）。 */
