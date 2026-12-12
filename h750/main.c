@@ -1,5 +1,6 @@
 /* H750 自动记录器：上电准备 -> 加速度触发 -> 记录10秒 -> 生成可读文件。
- * 相机、TF 均在触发前完成初始化；只采集数据，不进行姿态控制。
+ * 相机、TF 均在触发前完成初始化；除记录外还负责导引外环（追踪法），
+ * 触发 0.8 s 后每帧向 F103 下发俯仰/偏航角速度指令，舵面内环在 F103 上执行。
  */
 #include "stm32h7xx_hal.h"
 #include "protocol.h"
@@ -83,7 +84,7 @@ static volatile unsigned sync_ready;
 static unsigned sync_pending;
 static volatile uint32_t last_imu_rx;
 static uint32_t last_good_frame, last_led_sent;
-/* 比例导引状态：最近一帧 IMU、滤波状态、输出包。 */
+/* 导引状态：最近一帧 IMU、滤波状态、输出包（追踪法，比例导引已于 2026-12-10 移除）。 */
 static guide_state guide;
 static volatile int16_t latest_gyro[3], latest_accel[3];
 static uint32_t last_guide_us;

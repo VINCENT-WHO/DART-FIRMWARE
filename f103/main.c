@@ -31,8 +31,8 @@ static volatile int32_t roll_lp, roll_offset, roll_slow, roll_acc, roll_integ;
 static volatile unsigned roll_armed, roll_above, roll_since_arm;
 #endif
 #if F103_GUIDE_ENABLE
-/* 比例导引：H750 每 20ms 下发一次俯仰/偏航角速度指令（0.1°/s），
- * 内环在这里用陀螺以 1kHz 闭环，再混控成四路偏置。 */
+/* 导引（追踪法）内环：H750 每帧（约 40 Hz）下发一次俯仰/偏航角速度指令（0.1°/s），
+ * 内环在这里用陀螺以 1kHz 闭环，再经 B⁺ 力矩分配成四路偏置。 */
 static volatile int16_t guide_w[2];
 static volatile uint32_t guide_us;
 static volatile unsigned guide_on;
@@ -147,7 +147,8 @@ void TIM3_IRQHandler(void){
     /* H750 报 DONE（LED 5）= 录制与保存都已结束：四路回中立，导引和滚转都停。 */
     unsigned done_now = (led_state == 5u);
 #if F103_ROLL_ENABLE
-    /* 触发计时放在分支之外累加，保证"1.3s"的判定与是否接管无关。 */
+    /* 触发后的毫秒计数放在分支之外累加，保证积分投入时刻（200 ms）的判定
+     * 与导引是否已接管无关。 */
     if(roll_armed && roll_since_arm<100000u) roll_since_arm++;
 #endif
 #if F103_GUIDE_ENABLE
