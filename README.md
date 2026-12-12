@@ -104,6 +104,14 @@ python -m pip install -r requirements.txt
 python tools/console.py --port <串口号> --command <命令> --seconds 20
 ```
 
+四路 PWM 调试界面支持滑块、可设步长的 ± 微调、通道备注和中立点保存：
+
+```powershell
+python tools/pwm_debug_ui.py
+```
+
+选择串口并连接后，点击开启输出，再逐路调整。界面只接受 STATUS 含 `DEBUG manual_pwm=1` 的 `2.1.0-debug` 调试固件；正常固件和没有该能力标记的旧调试固件会被拒绝，不发送 PWM、IMU 或 H750 控制命令。暂不连接硬件时可用 `python tools/pwm_debug_ui.py --simulate` 试用。界面不会烧录，也不会修改正常模式参数；完整操作、独立调试构建命令和确认值的含义见 [PWM调试界面](docs/PWM调试界面.md)。
+
 Ozone 调试工程：
 
 | 文件 | 用途 |
@@ -149,6 +157,7 @@ JPEG检查为独立可选项，不包含在默认入口中：`python tests/verif
 | --- | --- |
 | `tools/decode_log.py` | 把 `IMU.DLG` 导出为 CSV |
 | `tools/validate_capture.py` | 检查一次实际记录的 DLG 和 AVI |
+| `tools/pwm_debug_ui.py` | 调试固件专用四路 PWM 界面，记录通道对应关系和中立点 |
 | `tools/servo_calibrate.ps1` | 舵偏角标定的 PWM 输出工具 |
 | `tools/servo_neutral.ps1` | 四路舵机回中（1500 微秒），用于安装零位 |
 
