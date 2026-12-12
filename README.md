@@ -9,7 +9,7 @@
 | 芯片 | 版本 | 职责 |
 | --- | --- | --- |
 | STM32F103C8T6 | 2.1.0-normal / 2.1.0-debug | 正常模式持续PWM和BMI088采样发送；独立调试固件支持手动测试；转发电脑命令 |
-| STM32H750VBT6 | 2.4.2-green-ekf | OV5640固定约3 ms曝光、1x增益；ROI绿灯检测及六维EKF记录；JPEG/TF记录；兼容F103常时IMU数据流 |
+| STM32H750VBT6 | 2.4.2-green-ekf | OV5640固定2400 µs曝光、4x增益；ROI绿灯检测及六维EKF记录；JPEG/TF记录；兼容F103常时IMU数据流 |
 
 一次记录的流程：
 
@@ -60,7 +60,7 @@ cmake --preset dart
 cmake --build --preset dart
 ```
 
-使用上述预设时产物在 `build/native/`；当前1x增益H750验证产物在 `build/fixed-gain-1x/`，F103普通固件在 `build/f103-dual-mode/`，调试F103在 `build/f103-debug-mode/`，以各目录manifest为准：
+使用上述预设时产物在 `build/native/`，当前源码对应的产物也在该目录，以各目录 `manifest.json` 为准（历史构建目录如 `build/fixed-gain-1x/`、`build/f103-dual-mode/`、`build/f103-debug-mode/` 已不在本仓库中）：
 
 | 芯片 | 文件 | 大小 | Flash 上限 |
 | --- | --- | ---: | ---: |
@@ -114,7 +114,7 @@ Ozone 调试工程：
 
 ## 绿灯识别
 
-当前机载采用固定约3 ms曝光和RGB绿色区域识别；电脑端保留历史HSV方案：
+当前机载采用固定 2400 µs 曝光、4x 增益和 RGB 绿色区域识别；电脑端保留历史 HSV 方案：
 
 - **机载**（`h750/green_detector.c`）：G通道二值化、去白、中值、绿色像素面积筛选；检出后在上帧外接矩形的1.5倍范围搜索，每侧至少扩展10像素、越界裁边，丢失/内部触边时回退全图。录像画外接矩形，结果写进 `DETECT.CSV`。
 - **电脑端**（`green_light_detector/`）：历史双掩膜离线程序，与当前机载算法不再等价。
@@ -151,6 +151,10 @@ JPEG检查为独立可选项，不包含在默认入口中：`python tests/verif
 | `tools/validate_capture.py` | 检查一次实际记录的 DLG 和 AVI |
 | `tools/servo_calibrate.ps1` | 舵偏角标定的 PWM 输出工具 |
 | `tools/servo_neutral.ps1` | 四路舵机回中（1500 微秒），用于安装零位 |
+
+## 烧录
+
+两块板子的烧录流程、工具路径与常见问题见 [docs/烧录教程.md](docs/烧录教程.md)。
 
 ## 坐标系与轴定义
 
