@@ -1,0 +1,155 @@
+/* 视线角、导引卡尔曼与 F103 控制/混控算法主机单元测试。 */
+#include "vision_los.h"
+#include "guidance.h"
+#include "control_mode.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static void test_vision_los(void)
+{
+    float yaw = 99.0f, pitch = 99.0f;
+    /* DART_VIDEO_ROTATE_180=1 时，光心应同步旋转至 (319-cx, 239-cy)。 */
+    dart_los_deg(DART_LOS_CX, DART_LOS_CY, &yaw, &pitch);
+    assert(fabsf(yaw) < 1e-4f);
+    assert(fabsf(pitch) < 1e-4f);
+
+    /* 验证旋转后中心点与未旋转中心点的显著差异（约 3.46°）。 */
+#if DART_VIDEO_ROTATE_180
+    dart_los_deg(DART_CAM_CX, DART_CAM_CY, &yaw, &pitch);
+    assert(yaw > 3.0f && yaw < 4.0f);
+#endif
+
+    /* 右偏 (+u) 得正 yaw，上偏 (-v) 得正 pitch。 */
+    dart_los_deg(DART_LOS_CX + DART_CAM_FX, DART_LOS_CY - DART_CAM_FY, &yaw, &pitch);
+    assert(fabsf(yaw - 45.0f) < 0.01f);
+    assert(fabsf(pitch - 45.0f) < 0.01f);
+
+    /* 亚像素输入应平滑变化，不被截断为整数。 */
+    float y0 = 0.0f, y1 = 0.0f, p0 = 0.0f;
+    dart_los_deg(DART_LOS_CX + 10.0f, DART_LOS_CY, &y0, &p0);
+    dart_los_deg(DART_LOS_CX + 10.5f, DART_LOS_CY, &y1, &p0);
+    assert(y1 - y0 > 0.05f && y1 - y0 < 0.15f);
+}
+
+static void test_guidance_kf_and_range(void)
+{
+    guide_state g;
+    guide_reset(&g);
+
+    /* 触发后 0.8 s 前仅预热滤波器，不输出指令。 */
+    g.found = 1;
+    g.yaw_deg = 0.0f;
+    g.pitch_deg = GUIDE_CAM_TILT_DEG;
+    g.area_px2 = 10.0f;
+    g.dt_us = 25000u;
+    g.since_trigger_us = 100000u;
+    assert(guide_step(&g) == 0 && g.active == 0);
+
+    /* 首次有效面积应立即置位距离估计，而非从 0 m 爬坡，且径向速度无虚假尖峰。 */
+    float expected_r = powf(GUIDE_K_A / 10.0f, 1.0f / GUIDE_P_R);
+    assert(fabsf(g.range_m - expected_r) < 0.05f);
+    assert(fabsf(g.vc_mps) < 0.5f);
+
+    /* 再稳态预热 5 帧，确保滤波器处于稳态后再做阶跃响应测试。 */
+    for (int i = 0; i < 5; ++i) {
+        g.since_trigger_us += 25000u;
+        assert(guide_step(&g) == 0);
+    }
+
+    /* 进入导引接管，输入 +10° 偏航阶跃（40 Hz，4 帧 = 100 ms）。 */
+    g.since_trigger_us = GUIDE_START_US;
+    g.yaw_deg = 10.0f;
+    for (int i = 0; i < 4; ++i) {
+        assert(guide_step(&g) == 1 && g.active == 1);
+        g.since_trigger_us += 25000u;
+    }
+    /* 目标值 -GUIDE_KQ * 10 = -80 °/s；100 ms 内应至少收敛至 80% 以上（旧参数仅 ~17%）。 */
+    assert(g.w_ref_yaw < -64.0f && g.w_ref_yaw > -105.0f);
+    assert(g.w10[1] < -640);
+
+    /* 丢目标 < 300 ms 保持上一帧指令；超过 300 ms 归零。 */
+    int16_t held_wz = g.w10[1];
+    g.found = 0;
+    for (int i = 0; i < 10; ++i) { /* 250 ms */
+        assert(guide_step(&g) == 1);
+        assert(g.w10[1] == held_wz);
+        g.since_trigger_us += 25000u;
+    }
+    for (int i = 0; i < 4; ++i) {  /* 累计 350 ms > 300 ms */
+        assert(guide_step(&g) == 1);
+        g.since_trigger_us += 25000u;
+    }
+    assert(g.w10[0] == 0 && g.w10[1] == 0);
+}
+
+static void test_f103_control_math(void)
+{
+    /* BMI088 ±2000 °/s 换算到 0.1 °/s。 */
+    assert(f103_gyro_raw_to_dps10(16384) == 10000);
+    assert(f103_gyro_raw_to_dps10(-16384) == -10000);
+    assert(f103_gyro_raw_to_dps10(32767) == 19999);
+
+    /* 分配矩阵正交性与零滚转耦合不变量。 */
+    int64_t sum_p = 0, sum_y = 0, dot_py = 0;
+    for (unsigned i = 0; i < 4u; ++i) {
+        int32_t bp = f103_guide_bq(i, 0u);
+        int32_t by = f103_guide_bq(i, 1u);
+        sum_p += bp;
+        sum_y += by;
+        dot_py += (int64_t)bp * by;
+    }
+    assert(sum_p == 0);
+    assert(sum_y == 0);
+    assert(dot_py == 0);
+
+    /* 纯俯仰/纯偏航导引分配：斜率限幅、饱和限幅且四路和为 0。 */
+    int32_t out[4] = {0, 0, 0, 0};
+    f103_guide_alloc_step(2000, 0, F103_GUIDE_V10,
+                          F103_GUIDE_KW_PITCH_Q4, F103_GUIDE_KW_YAW_Q4,
+                          F103_GUIDE_MAX_US, F103_GUIDE_SLEW_US, out);
+    for (unsigned i = 0; i < 4u; ++i) {
+        assert(out[i] == F103_GUIDE_SLEW_US || out[i] == -F103_GUIDE_SLEW_US);
+    }
+    assert(out[0] + out[1] + out[2] + out[3] == 0);
+
+    for (int step = 0; step < 100; ++step) {
+        f103_guide_alloc_step(2000, 0, F103_GUIDE_V10,
+                              F103_GUIDE_KW_PITCH_Q4, F103_GUIDE_KW_YAW_Q4,
+                              F103_GUIDE_MAX_US, F103_GUIDE_SLEW_US, out);
+    }
+    for (unsigned i = 0; i < 4u; ++i) {
+        assert(out[i] <= F103_GUIDE_MAX_US && out[i] >= -F103_GUIDE_MAX_US);
+    }
+    assert(out[0] + out[1] + out[2] + out[3] == 0);
+
+    /* 滚转低通无死区且正负严格对称（此前 +3 在右移截断下永远卡在 0）。 */
+    f103_roll_state pos = {0}, neg = {0};
+    for (unsigned t = 0; t < 200u; ++t) {
+        f103_roll_step(&pos, 3, t, F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_KI_Q8,
+                       F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
+        f103_roll_step(&neg, -3, t, F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_KI_Q8,
+                       F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
+    }
+    assert(pos.lp == 3 && neg.lp == -3);
+    assert(pos.slow == 3 && neg.slow == -3);
+    assert(pos.offset == -neg.offset);
+
+    /* 滚转 D 项标度：恒定角加速度 100 °/s²（每 ms 加 1 个 0.1°/s），kd_q8=256（1.0 µs/(°/s²)）
+     * 稳态时 acc≈1000（0.1°/s²），仅 D 项（kp=0, ki=0）输出应接近 100 µs 而非 1000 µs。 */
+    f103_roll_state ramp = {0};
+    int32_t u_d = 0;
+    for (unsigned t = 0; t < 200u; ++t) {
+        u_d = f103_roll_step(&ramp, (int32_t)t, 0u, 0, 256, 0, 500, 1);
+    }
+    assert(u_d >= 90 && u_d <= 110);
+}
+
+int main(void)
+{
+    test_vision_los();
+    test_guidance_kf_and_range();
+    test_f103_control_math();
+    puts("PASS: rotated LOS, responsive guidance KF & range prime, F103 2000dps/zero-roll bq/roll LPF & D scaling");
+    return 0;
+}

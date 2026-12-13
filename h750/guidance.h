@@ -14,8 +14,7 @@
  */
 
 #define GUIDE_START_US      800000u    /* 触发后 0.8 s 接管（滚转收敛更充分） */
-/* 录制结束后是否重启相机继续导引：台架用，飞行用不到，默认关闭。
- * 打开后 DONE 状态下会重新 camera_start()，实测有概率把主循环卡死。 */
+/* 录制结束后是否重启相机继续导引：台架用，飞行用不到，默认关闭。 */
 #define GUIDE_AFTER_DONE    0
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */
 
@@ -23,19 +22,23 @@
  * 比例导引（PN）已于 2026-12-10 移除，需要对比时从提交 734da87 取回。 */
 #define GUIDE_KQ            8.0f       /* 外环增益 /s（τ≈95ms，相位裕度约 45°） */
 #define GUIDE_LOS_LP_MS     0.0f       /* 0=旁路低通，只用卡尔曼（避免串联滞后） */
+#define GUIDE_LOS_Q_ACC     10.0f      /* 视线角过程加速度噪声谱密度 rad²/s³（滞后约 20~30 ms） */
+#define GUIDE_LOS_R         1e-4f      /* 视线角观测噪声方差 rad²（约 0.6°，可按静止实测微调） */
 #define GUIDE_LOST_HOLD_MS  300.0f     /* 丢目标后保持上一帧指令的时长 ms */
 #define GUIDE_W_MAX_DPS     200.0f     /* 角速度指令限幅 °/s */
 
 /* 距离标定：A = K_A · r^(-P_R)  →  r = (K_A / A)^(1/P_R) */
 #define GUIDE_K_A           339.2f
 #define GUIDE_P_R           1.989f
+#define GUIDE_RANGE_Q_ACC   4.0f       /* 距离过程加速度噪声谱密度 m²/s³ */
+#define GUIDE_RANGE_R       (0.25f * 0.25f)
 #define GUIDE_AREA_MIN      4.0f       /* 小于这个面积认为距离无效 */
 #define GUIDE_AREA_MAX      400.0f
 #define GUIDE_RANGE_MIN     1.0f
 #define GUIDE_RANGE_MAX     9.0f
 
 /* 相机光轴相对镖体轴的俯仰安装角（光轴朝下为正，单位度）。
- * 目前未标定，先取 0；装好后实测再改。 */
+ * 当前保留 2026-12-12 设定值 10.0°，尚未用实拍/飞行数据标定，实测后按需调整。 */
 #define GUIDE_CAM_TILT_DEG  10.0f
 
 

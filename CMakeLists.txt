@@ -47,6 +47,7 @@ foreach(chip f103 h750)
     set(target "dart_${chip}")
     if(chip STREQUAL "f103")
         set(cpu cortex-m3)
+        set(fpu_flags -mfloat-abi=soft)
         set(device STM32F103C8T6)
         set(flash_limit 65536)
         if(DART_F103_DEBUG_MODE)
@@ -56,16 +57,17 @@ foreach(chip f103 h750)
         endif()
     else()
         set(cpu cortex-m7)
+        set(fpu_flags -mfpu=fpv5-d16 -mfloat-abi=hard)
         set(device STM32H750VBT6)
         set(flash_limit 131072)
         set(firmware_version "2.4.2-green-ekf")
     endif()
-    target_compile_options(${target} PRIVATE -mcpu=${cpu} -mthumb -mfloat-abi=soft
+    target_compile_options(${target} PRIVATE -mcpu=${cpu} -mthumb ${fpu_flags}
         -ffunction-sections -fdata-sections -fno-common -gdwarf-4 -Wall -Wextra -Werror
         -Wno-misleading-indentation
         "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=/dart_firmware"
         "-fdebug-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=/dart_firmware")
-    target_link_options(${target} PRIVATE -mcpu=${cpu} -mthumb -mfloat-abi=soft
+    target_link_options(${target} PRIVATE -mcpu=${cpu} -mthumb ${fpu_flags}
         -nostartfiles --specs=nano.specs --specs=nosys.specs
         "-T${CMAKE_CURRENT_SOURCE_DIR}/${chip}/linker.ld" -Wl,--gc-sections
         "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${chip}/${target}.map")

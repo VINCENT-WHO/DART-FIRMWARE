@@ -11,12 +11,14 @@ static void kf2_init(kf2 *k, float p0, float p1)
     k->p00 = p0; k->p11 = p1;
 }
 
-static void kf2_predict(kf2 *k, float dt, float q0, float q1)
+static void kf2_predict(kf2 *k, float dt, float q_acc)
 {
     k->x0 += k->x1 * dt;
-    float p00 = k->p00 + dt * (2.0f * k->p01 + dt * k->p11) + q0 * dt;
-    float p01 = k->p01 + dt * k->p11;
-    float p11 = k->p11 + q1 * dt;
+    float dt2 = dt * dt;
+    float dt3 = dt2 * dt;
+    float p00 = k->p00 + dt * (2.0f * k->p01 + dt * k->p11) + q_acc * (dt3 * (1.0f / 3.0f));
+    float p01 = k->p01 + dt * k->p11 + q_acc * (dt2 * 0.5f);
+    float p11 = k->p11 + q_acc * dt;
     k->p00 = p00; k->p01 = p01; k->p11 = p11;
 }
 
@@ -38,16 +40,17 @@ static kf2 k_los_yaw, k_los_pitch, k_range;
 static float los_lp[2];          /* 视线角低通状态（rad） */
 static uint32_t lost_us;         /* 连续丢目标累计时间 */
 
-static int   primed;
+static int primed, range_primed;
 void guide_reset(guide_state *g)
 {
     memset(g, 0, sizeof(*g));
-    kf2_init(&k_los_yaw, 0.001f, 0.01f);
-    kf2_init(&k_los_pitch, 0.001f, 0.01f);
-    kf2_init(&k_range, 1.0f, 1.0f);
+    kf2_init(&k_los_yaw, GUIDE_LOS_R, 4.0f);
+    kf2_init(&k_los_pitch, GUIDE_LOS_R, 4.0f);
+    kf2_init(&k_range, GUIDE_RANGE_R, 100.0f);
     los_lp[0] = los_lp[1] = 0.0f;
     lost_us = 0;
     primed = 0;
+    range_primed = 0;
 }
 
 static float clampf(float v, float lo, float hi)
@@ -63,9 +66,9 @@ int guide_step(guide_state *g)
 
 
     /* 先做预测，再按本帧是否有测量做更新。 */
-    kf2_predict(&k_los_yaw, dt, 1e-7f, 1e-5f);
-    kf2_predict(&k_los_pitch, dt, 1e-7f, 1e-5f);
-    kf2_predict(&k_range, dt, 1e-4f, 1e-2f);
+    kf2_predict(&k_los_yaw, dt, GUIDE_LOS_Q_ACC);
+    kf2_predict(&k_los_pitch, dt, GUIDE_LOS_Q_ACC);
+    kf2_predict(&k_range, dt, GUIDE_RANGE_Q_ACC);
 
     if (g->found) {
         const float d2r = 0.0174532925f;
@@ -75,24 +78,30 @@ int guide_step(guide_state *g)
         /* 一阶低通去噪：alpha = dt / (tau + dt)，时间常数 GUIDE_LOS_LP_MS。 */
         if (!primed) {
             los_lp[0] = yaw; los_lp[1] = pitch;
-            k_los_yaw.x0 = yaw;  k_los_pitch.x0 = pitch;
+            k_los_yaw.x0 = yaw; k_los_yaw.x1 = 0.0f;
+            k_los_yaw.p00 = GUIDE_LOS_R; k_los_yaw.p01 = 0.0f; k_los_yaw.p11 = 4.0f;
+            k_los_pitch.x0 = pitch; k_los_pitch.x1 = 0.0f;
+            k_los_pitch.p00 = GUIDE_LOS_R; k_los_pitch.p01 = 0.0f; k_los_pitch.p11 = 4.0f;
             primed = 1;
         }
         float alpha = dt * 1000.0f / (GUIDE_LOS_LP_MS + dt * 1000.0f);
         los_lp[0] += (yaw - los_lp[0]) * alpha;
         los_lp[1] += (pitch - los_lp[1]) * alpha;
-        kf2_update(&k_los_yaw, los_lp[0], 1e-4f);      /* 约 0.6° 测量噪声 */
-        kf2_update(&k_los_pitch, los_lp[1], 1e-4f);
+        kf2_update(&k_los_yaw, los_lp[0], GUIDE_LOS_R);
+        kf2_update(&k_los_pitch, los_lp[1], GUIDE_LOS_R);
 
         /* 距离：面积反算，只在面积落在可信区间时更新。 */
         float area = g->area_px2;
         if (area > GUIDE_AREA_MIN && area < GUIDE_AREA_MAX) {
             float r = powf(GUIDE_K_A / area, 1.0f / GUIDE_P_R);
             if (r > GUIDE_RANGE_MIN && r < GUIDE_RANGE_MAX) {
-                if (k_range.p11 > 900.0f) {            /* 首次有效测量：直接置位 */
-                    k_range.x0 = r; k_range.p00 = 1.0f;
+                if (!range_primed) {                    /* 首次有效测量：直接置位 */
+                    k_range.x0 = r; k_range.x1 = 0.0f;
+                    k_range.p00 = GUIDE_RANGE_R; k_range.p01 = 0.0f; k_range.p11 = 100.0f;
+                    range_primed = 1;
+                } else {
+                    kf2_update(&k_range, r, GUIDE_RANGE_R);
                 }
-                kf2_update(&k_range, r, 0.25f * 0.25f);
             }
         }
     }

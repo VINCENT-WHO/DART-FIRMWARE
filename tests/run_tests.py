@@ -61,6 +61,12 @@ subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
     str(ROOT/'tests/test_median_sliding.c'),str(ROOT/'tests/median_test_bridge.c'),
     '-o',str(median_exe),'-lm'],check=True)
 subprocess.run([str(median_exe)],check=True)
+guide_exe=out/('test_guidance_control.exe' if os.name=='nt' else 'test_guidance_control')
+subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+    '-Wno-misleading-indentation','-I'+str(ROOT/'h750'),'-I'+str(ROOT/'f103'),
+    str(ROOT/'tests/test_guidance_control.c'),str(ROOT/'h750/guidance.c'),
+    '-o',str(guide_exe),'-lm'],check=True)
+subprocess.run([str(guide_exe)],check=True)
 for n in range(81):
     payload=bytes((i*31)%256 for i in range(n));assert decode(encode(19,n,payload))==(19,n,payload)
 assert signed_delta(50,0xfffffff0)==66
@@ -100,6 +106,7 @@ report={'result':'PASS','c_randomized_cases':10000,'python_wire_lengths':81,'crc
 report['roi_bounds_halo_motion_reacquire_reset']='PASS'
 report['green_ekf_model_covariance_time_missing_gate_log']='PASS'
 report['f103_modes_pwm_imu_timeouts_and_h750_continuous_stream_session']='PASS'
+report['vision_los_guidance_kf_and_f103_control_math']='PASS'
 report['offline_tools_and_package']=tool_status
 report['python_tool_tests']=tool_counts
 report['result']='PASS' if avi_result=='PASS' and tool_status=='PASS' else 'PASS_WITH_SKIPS'

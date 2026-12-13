@@ -136,14 +136,19 @@ static void build_green_mask(const uint8_t *frame, const detection_region *roi)
             green_mask[i + k] = (g >= DART_DET_G_MIN &&
                 2 * g - r - b >= 2 * DART_DET_GREEN_EXCESS_MIN &&
                 ((DART_DET_CHROMA_CR_MAX == 0) || (cr + 128 <= DART_DET_CHROMA_CR_MAX))) ? 255 :
+#if DART_DET_WHITE_PASSES > 0
                 ((y >= DART_DET_WHITE_Y_MIN &&
                   cb <= DART_DET_WHITE_CHROMA_MAX && cb >= -DART_DET_WHITE_CHROMA_MAX &&
                   cr <= DART_DET_WHITE_CHROMA_MAX && cr >= -DART_DET_WHITE_CHROMA_MAX)
                  ? DART_DET_WHITE_MARK : 0);
+#else
+                0;
+#endif
         }
     }
 }
 
+#if DART_DET_WHITE_PASSES > 0
 /* 把与绿色像素相邻的"白色候选"并入绿色连通域（4邻域，限定迭代层数）。
  * 中心过曝的光斑因此恢复为完整圆斑，面积不再只剩一圈绿边。 */
 static void absorb_white(uint8_t *mask, const detection_region *roi)
@@ -174,6 +179,7 @@ static void absorb_white(uint8_t *mask, const detection_region *roi)
             if (row[x] == DART_DET_WHITE_MARK) row[x] = 0;
     }
 }
+#endif
 
 static uint32_t flood_component(int sx, int sy, int *bx, int *by, int *bw, int *bh,
                                 int64_t *sum_x, int64_t *sum_y, const detection_region *roi)
@@ -286,6 +292,13 @@ static int small_scan(const uint8_t *frame, const detection_region *roi, dart_de
         uint32_t pixels = flood_component(x, y, &bx, &by, &bw, &bh, &sx, &sy, roi);
         if (pixels < DART_DET_SMALL_AREA_MIN || pixels >= DART_DET_AREA_MIN) continue;
         if (!snr_accept(frame, bx, by, bw, bh)) continue;
+#if DART_DET_ASPECT_MAX
+        if (DART_DET_ASPECT_APPLIES(pixels)) {
+            int long_side  = bw > bh ? bw : bh;
+            int short_side = bw > bh ? bh : bw;
+            if (short_side > 0 && long_side >= DART_DET_ASPECT_MAX * short_side) continue;
+        }
+#endif
         if (pixels <= best_area) continue;
         best_area = pixels;
         out->found = 1;
@@ -307,7 +320,9 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
     memset(out, 0, sizeof(*out));
     timing_next(clock, DET_TIME_MASKS);
     build_green_mask(frame, roi);
+#if DART_DET_WHITE_PASSES > 0
     absorb_white(green_mask, roi);
+#endif
     timing_next(clock, DET_TIME_MEDIAN_GREEN);
     if (region_is_full(roi)) median3(green_mask, med_rows_a);
     else median3_region(green_mask, med_rows_a, roi);
@@ -354,7 +369,9 @@ candidate_done:
          * 只影响未检出帧，且不修改中值、面积判定与后续 EKF 逻辑。 */
         timing_next(clock, DET_TIME_MASKS);
         build_green_mask(frame, roi);
+#if DART_DET_WHITE_PASSES > 0
         absorb_white(green_mask, roi);
+#endif
         small_scan(frame, roi, out);
         timing_next(clock, DET_TIME_SCAN);
     }

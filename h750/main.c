@@ -88,6 +88,7 @@ static uint32_t last_good_frame, last_led_sent;
 static guide_state guide;
 static volatile int16_t latest_gyro[3], latest_accel[3];
 static uint32_t last_guide_us;
+static unsigned guide_time_primed;
 
 void _init(void) {} void _fini(void) {}
 void SysTick_Handler(void) { HAL_IncTick(); }
@@ -189,6 +190,10 @@ static void send_led(void)
 {
     unsigned led = state == ARMED ? 2 : state == RECORDING ? 3 : state == SAVING ? 4 :
                    state == DONE ? 5 : state == ERROR_STATE ? 6 : state == USB_READER ? 7 : 1;
+#if GUIDE_AFTER_DONE
+    /* 台架模式下 DONE 后继续导引：发送 LED 3，避免 F103 收到 LED 5 锁定舵面回中。 */
+    if (state == DONE && camera_mode && !usb_tf_connected()) led = 3;
+#endif
     char text[16]; snprintf(text, sizeof(text), "LED %u", led);
     wire_send(DART_COMMAND, text, (unsigned)strlen(text)); last_led_sent = HAL_GetTick();
 }
@@ -240,7 +245,7 @@ static void begin_recording(const imu_entry *entry)
 {
     /* 以确认超过阈值的那个样本为零时刻，不把准备文件的时间计入10秒。 */
     start_us = entry->rx_us; end_us = start_us + DART_AUTO_DURATION_US;
-    guide_reset(&guide); last_guide_us = board_micros();
+    guide_reset(&guide); last_guide_us = start_us; guide_time_primed = 0;
     trigger_f1_us = entry->imu.time_us; state = RECORDING;
     if (automatic) auto_fired = 1;
     start_camera_frames = camera_frames; start_camera_drops = camera_drops; start_camera_invalid = camera_invalid;
@@ -299,21 +304,33 @@ static void frame_rotate180(uint8_t *frame)
     }
 }
 
-/* 把一帧检测结果喂给导引并下发 DART_GUIDE（录制中和录制结束后共用）。 */
-static void guide_tick(const dart_detection *det, uint32_t now)
+/* 把一帧检测结果喂给导引并下发 DART_GUIDE（录制中和录制结束后共用）。
+ * frame_us 为 DCMI 帧完成时刻，避免被编码/SD 写入耗时拉偏 dt。 */
+static void guide_tick(const dart_detection *det, uint32_t frame_us)
 {
     float yaw = 0.0f, pitch = 0.0f;
-    if (det->found) dart_los_deg((int)(det->center_x_q16 >> 16), (int)(det->center_y_q16 >> 16), &yaw, &pitch);
+    if (det->found) {
+        dart_los_deg((float)det->center_x_q16 / 65536.0f,
+                     (float)det->center_y_q16 / 65536.0f, &yaw, &pitch);
+    }
+    int16_t gy, gz, ax;
+    uint32_t irq = __get_PRIMASK();
+    __disable_irq();
+    gy = latest_gyro[1]; gz = latest_gyro[2]; ax = latest_accel[0];
+    __set_PRIMASK(irq);
     guide.found = det->found ? 1 : 0;
     guide.yaw_deg = yaw;
     guide.pitch_deg = pitch;
     guide.area_px2 = (float)det->area_q8 / 256.0f;
-    guide.gyro_y_dps = (float)latest_gyro[1] * (500.0f / 32768.0f);
-    guide.gyro_z_dps = (float)latest_gyro[2] * (500.0f / 32768.0f);
-    guide.acc_x_mps2 = (float)latest_accel[0] * (9.80665f / 2048.0f);
-    guide.dt_us = now - last_guide_us;
-    last_guide_us = now;
-    guide.since_trigger_us = now - start_us;
+    guide.gyro_y_dps = (float)gy * (2000.0f / 32768.0f);
+    guide.gyro_z_dps = (float)gz * (2000.0f / 32768.0f);
+    guide.acc_x_mps2 = (float)ax * (9.80665f * 24.0f / 32768.0f);
+    int32_t dt = guide_time_primed ? (int32_t)(frame_us - last_guide_us) : 20000;
+    guide.dt_us = dt > 0 ? (uint32_t)dt : 20000u;
+    last_guide_us = frame_us;
+    guide_time_primed = 1;
+    int32_t since = (int32_t)(frame_us - start_us);
+    guide.since_trigger_us = since > 0 ? (uint32_t)since : 0u;
     if (guide_step(&guide)) {
         uint8_t payload[4];
         payload[0] = (uint8_t)(guide.w10[0] & 0xFF);
@@ -348,6 +365,8 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     t1 = board_micros();
     timing.stage_us[0] = t1 - t0;
     if (result) { failed = 1; t4 = t1; goto profile_complete; }
+    /* 检测完成后立即更新并下发导引，避免被 JPEG 编码、SD 写入延迟或编码失败阻塞。 */
+    guide_tick(&det, time);
     filter_row.measured[0]=(float)det.center_x_q16/65536.0f;
     filter_row.measured[1]=(float)det.center_y_q16/65536.0f;
     filter_row.measured[2]=(float)det.area_q8/256.0f;
@@ -372,7 +391,7 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
             /* 像素→视线角；DART_VISION_ROLL_180 在此处统一修正倒置安装。
              * 未检出时两列留空，避免 0.0 被误读成"目标在正前方"。 */
             float yaw = 0.0f, pitch = 0.0f;
-            dart_los_deg((int)(cx >> 16), (int)(cy >> 16), &yaw, &pitch);
+            dart_los_deg((float)cx / 65536.0f, (float)cy / 65536.0f, &yaw, &pitch);
             int yaw10 = (int)(yaw >= 0.0f ? yaw * 10.0f + 0.5f : yaw * 10.0f - 0.5f);
             int pitch10 = (int)(pitch >= 0.0f ? pitch * 10.0f + 0.5f : pitch * 10.0f - 0.5f);
             snprintf(ys, sizeof(ys), "%s%d.%d", yaw10 < 0 ? "-" : "",
@@ -387,8 +406,6 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
                          det.found ? det.radius : 0, ys, ps);
         if (n < 0 || (unsigned)n >= sizeof(line) || write_exact(&detfile, line, (UINT)n) != FR_OK) failed = 1;
     }
-    /* 导引：按本帧检测结果更新并下发角速度指令（录制结束后另有轻量循环继续调用）。 */
-    guide_tick(&det, board_micros());
     t4 = board_micros();
     timing.stage_us[3] = t4 - t3;
     timing.result = failed || saved_frames != frame_index + 1 ? PROFILE_WRITE_ERROR : PROFILE_OK;
@@ -601,7 +618,7 @@ static void write_info(void)
         "XYZ为传感器原始轴，尚未做机体坐标变换、零偏校准或姿态解算。\r\n"
         "有效标志位：1陀螺有效，2加速度有效，4加速度新数据，8陀螺新数据，16 SPI错误，32采样迟到。\r\n"
         "刷新位只是读取瞬间的状态；1000Hz为定时读取频率，六轴并非硬件同步采样。\r\n"
-        "合量触发与姿态无关，横向推动也可能触发；不是仅检测箭体轴向。\r\n"
+        "触发仅检测 X 轴（机体长轴）加速度绝对值，加速度合量列仅用于记录分析。\r\n"
         "视频帧时间为采集结束时间，非曝光开始时间；两个芯片时间由DLG同步包估算。\r\n"
         "文件时间不代表真实日期；每次上电只自动触发一次。完成后才可断电。\r\n",
         (unsigned long)session_token, automatic ? "加速度自动触发" : "电脑手动命令",
@@ -896,10 +913,11 @@ int main(void)
         if (state == DONE && camera_mode && !usb_tf_connected()) {
             if (!camera_running) { if (camera_start() == 0) camera_running = 1; }
             if (camera_running) {
-                const uint8_t *bytes; uint32_t n, time; int slot;
-                while ((slot = camera_take(&bytes, &n, &time)) >= 0) {
+                const uint8_t *bytes; uint32_t n, time; int slot = camera_take(&bytes, &n, &time);
+                if (slot >= 0) {
+                    if (DART_VIDEO_ROTATE_180) frame_rotate180((uint8_t *)bytes);
                     dart_detection det;
-                    if (green_detect(bytes, &det) == 0) guide_tick(&det, board_micros());
+                    if (green_detect(bytes, &det) == 0) guide_tick(&det, time);
                     camera_release((unsigned)slot);
                 }
             }

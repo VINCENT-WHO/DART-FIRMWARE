@@ -4,7 +4,7 @@
 
 /* 固定24MHz XCLK；PLL寄存器3034=1A,3035=11,3036=78,3037=13,3108=01。
  * sysclk=24MHz*120/3/1/2*2/5/2=96MHz，HTS=1892，行周期19.708333us。
- * 采用整数行曝光（与Linux OV5640驱动一致），3000us四舍五入为152行。
+ * 采用整数行曝光（与Linux OV5640驱动一致），2400us四舍五入为122行。
  * 3500..3502保存lines<<4，低4位保持0。参考：
  * https://github.com/torvalds/linux/blob/master/drivers/media/i2c/ov5640.c
  * ov5640_get_sysclk / ov5640_set_exposure / ov5640_set_autoexposure。 */
