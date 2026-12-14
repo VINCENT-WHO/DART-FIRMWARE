@@ -143,12 +143,6 @@ void TIM3_IRQHandler(void){
 #else
     unsigned guide_now = 0;
 #endif
-#if F103_GUIDE_TEST
-    /* 台架观测：不看包，直接用固定指令驱动，方便确认方向和量级。 */
-    guide_now = 1;
-    guide_w[0] = F103_GUIDE_TEST_WY10;
-    guide_w[1] = F103_GUIDE_TEST_WZ10;
-#endif
     /* H750 报 DONE（LED 5）= 录制与保存都已结束：四路回中立，导引和滚转都停。 */
     unsigned done_now = (led_state == 5u);
 #if F103_ROLL_ENABLE

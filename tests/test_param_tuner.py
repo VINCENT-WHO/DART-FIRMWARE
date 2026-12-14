@@ -26,8 +26,9 @@ class ParamSchemaTests(unittest.TestCase):
         self.assertAlmostEqual(vals["GUIDE_LOS_Q_ACC"], 10.0, places=3)
         self.assertAlmostEqual(vals["GUIDE_LOS_R"], 1.0, places=3)
         self.assertAlmostEqual(vals["F103_ROLL_KP_Q4"], 1.5, places=3)
-        self.assertAlmostEqual(vals["F103_GUIDE_TEST_WZ10"], -200.0, places=2)
         self.assertEqual(vals["F103_NEUTRAL_US_3"], 1500)
+        self.assertNotIn("F103_GUIDE_TEST", vals)
+        self.assertNotIn("GUIDE_AFTER_DONE", vals)
 
     def test_roundtrip_write_preserves_comments_and_syncs_trigger(self):
         with tempfile.TemporaryDirectory() as td:
@@ -44,12 +45,11 @@ class ParamSchemaTests(unittest.TestCase):
                 "GUIDE_LOS_Q_ACC": 15.5,
                 "GUIDE_LOS_R": 2.5,
                 "F103_ROLL_KP_Q4": 2.0,
-                "F103_GUIDE_TEST_WZ10": -120.0,
-                "F103_GUIDE_TEST": 1,
+                "F103_GUIDE_KW_YAW_Q4": 18.0,
             }
             affected, diffs, warnings = ps.write_header_updates(proposed, root=tmp)
             self.assertEqual(affected, ["f103", "h750"])
-            self.assertTrue(any("F103_GUIDE_TEST=1" in w for w in warnings))
+            self.assertTrue(any("Kw_yaw > 15" in w for w in warnings))
             self.assertGreaterEqual(len(diffs), 4)
 
             # Verify cross-header trigger synchronization
@@ -59,7 +59,7 @@ class ParamSchemaTests(unittest.TestCase):
             self.assertIn('#define DART_AUTO_THRESHOLD_MG 4500u', auto_h)
             self.assertIn('#define DART_AUTO_THRESHOLD_TEXT "4.500g(X)"', auto_h)
             self.assertIn('#define F103_TRIGGER_AXIS_LSB 6144', ctrl_h)
-            self.assertIn('#define F103_GUIDE_TEST_WZ10 (-1200)', ctrl_h)
+            self.assertIn('#define F103_GUIDE_KW_YAW_Q4 288', ctrl_h)
             self.assertIn('#define GUIDE_LOS_R         2.5e-4f', guide_h)
             # Original inline comments remain intact
             self.assertIn("等效原物理增益", ctrl_h)
@@ -75,7 +75,7 @@ class ParamSchemaTests(unittest.TestCase):
         self.assertTrue(errors)
         _, errors2, _ = ps.validate_values({"DART_DET_SMALL_AREA_MIN": 12, "DART_DET_AREA_MIN": 10})
         self.assertTrue(errors2)
-        _, errors3, warnings = ps.validate_values({"GUIDE_AFTER_DONE": 1, "F103_GUIDE_KW_YAW_Q4": 18.0})
+        _, errors3, warnings = ps.validate_values({"GUIDE_LOS_Q_ACC": 0.2, "F103_GUIDE_KW_YAW_Q4": 18.0})
         self.assertFalse(errors3)
         self.assertGreaterEqual(len(warnings), 2)
 

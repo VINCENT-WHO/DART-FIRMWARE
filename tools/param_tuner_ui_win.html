@@ -1108,11 +1108,6 @@
       <div class="chip-pills" id="manifestPills"></div>
     </div>
 
-    <div class="banner" id="benchBanner">
-      <span id="benchBannerText"></span>
-      <button class="banner-btn" id="btnDisableBench">一键关闭台架开关</button>
-    </div>
-
     <div id="groupsRoot"></div>
   </main>
 
@@ -1498,19 +1493,6 @@ function renderManifestPills() {
   host.innerHTML = items.join('');
 }
 
-function renderBenchBanner() {
-  const active = [];
-  if (Number(STATE.values['F103_GUIDE_TEST']) === 1) active.push('F103 固定指令测试 (F103_GUIDE_TEST)');
-  if (Number(STATE.values['GUIDE_AFTER_DONE']) === 1) active.push('H750 录制后继续导引 (GUIDE_AFTER_DONE)');
-  const banner = document.getElementById('benchBanner');
-  if (active.length) {
-    document.getElementById('benchBannerText').textContent = `防呆提醒：当前已开启台架模式 [${active.join('、')}]，正式发射前请务必关闭！`;
-    banner.classList.add('show');
-  } else {
-    banner.classList.remove('show');
-  }
-}
-
 function renderDock() {
   const dirty = getDirtyParams();
   const chips = getAffectedChips();
@@ -1708,7 +1690,6 @@ function setParamValue(pid, val, fast = null) {
     fast.row.classList.toggle('dirty', isParamDirty(pid));
     renderNav();
     renderDock();
-    renderBenchBanner();
     if (p.group === 'kalman') renderKalmanChart();
   } else {
     renderAll();
@@ -1760,7 +1741,6 @@ function renderGroups() {
 function renderAll() {
   renderNav();
   renderManifestPills();
-  renderBenchBanner();
   renderGroups();
   renderDock();
 }
@@ -1798,17 +1778,11 @@ document.getElementById('btnDiff').addEventListener('click', async () => {
   }
 });
 
-// ── Revert & Bench Quick-Off ──
+// ── Revert & Reload ──
 document.getElementById('btnRevert').addEventListener('click', () => {
   STATE.values = { ...STATE.savedValues };
   renderAll();
   showToast('已还原全部未编译的改动');
-});
-document.getElementById('btnDisableBench').addEventListener('click', () => {
-  STATE.values['F103_GUIDE_TEST'] = 0;
-  STATE.values['GUIDE_AFTER_DONE'] = 0;
-  renderAll();
-  showToast('已关闭所有台架测试开关');
 });
 document.getElementById('btnReload').addEventListener('click', async () => {
   await loadInitialState();

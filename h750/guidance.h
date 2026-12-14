@@ -14,8 +14,6 @@
  */
 
 #define GUIDE_START_US      800000u    /* 触发后 0.8 s 接管（滚转收敛更充分） */
-/* 录制结束后是否重启相机继续导引：台架用，飞行用不到，默认关闭。 */
-#define GUIDE_AFTER_DONE    0
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */
 
 /* 导引律：追踪法 ω_ref = Kq · q。

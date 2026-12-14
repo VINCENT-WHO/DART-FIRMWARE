@@ -34,7 +34,6 @@ CATEGORIES = [
         "groups": [
             {"id": "kalman", "title": "视线角卡尔曼滤波", "desc": "平滑视觉抖动并抑制滞后（右侧实时预览 10° 阶跃响应）"},
             {"id": "pursuit", "title": "外环追踪律", "desc": "视线角到角速度指令的映射、限幅与丢目标策略"},
-            {"id": "bench_h750", "title": "台架调试选项", "desc": "仅限室内台架测试，正式飞行务必保持关闭"},
         ],
     },
     {
@@ -46,7 +45,6 @@ CATEGORIES = [
             {"id": "guide_inner", "title": "导引角速度内环", "desc": "1 kHz 陀螺闭环与速度调度力矩分配"},
             {"id": "roll_pid", "title": "前段滚转控制（PD + 积分）", "desc": "发射后 0 ~ 0.8 s 抑制弹体滚转，导引接管后让位"},
             {"id": "neutral", "title": "四路舵机中立点", "desc": "逐路机械零位微调（每 15 µs 约 1° 舵偏）"},
-            {"id": "bench_f103", "title": "台架固定指令测试", "desc": "忽略通信包直接打舵，正式飞行务必关闭"},
         ],
     },
 ]
@@ -570,28 +568,6 @@ PARAMETERS: List[Dict[str, Any]] = [
         "desc": "相机光轴相对镖体长轴的固定下倾安装角，制导前会从俯仰视线角中扣除。",
         "effect": "若实飞总是打高或打低，可直接微调此安装角补偿俯仰零偏（当前待实拍/飞行标定）。",
     },
-    {
-        "id": "GUIDE_AFTER_DONE",
-        "file": "h750/guidance.h",
-        "macro": "GUIDE_AFTER_DONE",
-        "chips": ["h750"],
-        "category": "guidance",
-        "group": "bench_h750",
-        "label": "录制结束后继续导引（台架用）",
-        "unit": "",
-        "codec": "bool",
-        "suffix": "",
-        "scale": 1,
-        "min": 0,
-        "max": 1,
-        "step": 1,
-        "fine_steps": [1],
-        "decimals": 0,
-        "default": 0,
-        "bench_only": True,
-        "desc": "开启后在 10 秒录屏 DONE 结束仍重启相机继续下发导引指令，方便室内手持对灯测试舵面。",
-        "effect": "仅限台架调试！正式发射务必保持关闭（0），否则落地保存结束后舵面不会锁中立。",
-    },
     # ────────────────────────── 姿态与控制：导引内环 ──────────────────────────
     {
         "id": "F103_GUIDE_ENABLE",
@@ -974,71 +950,6 @@ PARAMETERS: List[Dict[str, Any]] = [
         "desc": "尾视图右上舵机（TIM2 CH4）的零位脉宽，每 15 µs 约 1°。",
         "effect": "调整此项使 4 号舵面与镖体纵轴完全平齐。",
     },
-    # ────────────────────────── 姿态与控制：台架单轴固定指令 ──────────────────────────
-    {
-        "id": "F103_GUIDE_TEST",
-        "file": "f103/control_mode.h",
-        "macro": "F103_GUIDE_TEST",
-        "chips": ["f103"],
-        "category": "control",
-        "group": "bench_f103",
-        "label": "固定指令单轴测试（台架用）",
-        "unit": "",
-        "codec": "bool",
-        "suffix": "",
-        "scale": 1,
-        "min": 0,
-        "max": 1,
-        "step": 1,
-        "fine_steps": [1],
-        "decimals": 0,
-        "default": 0,
-        "bench_only": True,
-        "desc": "开启后忽略 H750 导引包，直接按下方固定俯仰/偏航角速度指令驱动舵面，用于核对 bq 分配矩阵符号与方向。",
-        "effect": "严禁开启状态发射！仅用于台架静态观察四片舵实际偏转方向。",
-    },
-    {
-        "id": "F103_GUIDE_TEST_WY10",
-        "file": "f103/control_mode.h",
-        "macro": "F103_GUIDE_TEST_WY10",
-        "chips": ["f103"],
-        "category": "control",
-        "group": "bench_f103",
-        "label": "台架固定俯仰指令（抬头正）",
-        "unit": "°/s",
-        "codec": "int",
-        "suffix": "",
-        "scale": 10,
-        "min": -200.0,
-        "max": 200.0,
-        "step": 10.0,
-        "fine_steps": [5.0, 10.0, 50.0],
-        "decimals": 0,
-        "default": 0.0,
-        "desc": "仅在 F103_GUIDE_TEST=1 时生效，给定固定俯仰角速度目标值。",
-        "effect": "正值应令四片舵产生抬头力矩；负值产生低头力矩。",
-    },
-    {
-        "id": "F103_GUIDE_TEST_WZ10",
-        "file": "f103/control_mode.h",
-        "macro": "F103_GUIDE_TEST_WZ10",
-        "chips": ["f103"],
-        "category": "control",
-        "group": "bench_f103",
-        "label": "台架固定偏航指令（左转正）",
-        "unit": "°/s",
-        "codec": "int",
-        "suffix": "",
-        "scale": 10,
-        "min": -200.0,
-        "max": 200.0,
-        "step": 10.0,
-        "fine_steps": [5.0, 10.0, 50.0],
-        "decimals": 0,
-        "default": -200.0,
-        "desc": "仅在 F103_GUIDE_TEST=1 时生效，给定固定偏航角速度目标值。",
-        "effect": "正值应令四片舵产生左转力矩；负值产生右转力矩。",
-    },
 ]
 
 PARAM_BY_ID: Dict[str, Dict[str, Any]] = {p["id"]: p for p in PARAMETERS}
@@ -1140,10 +1051,6 @@ def validate_values(values: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], 
         normalized[pid] = norm
 
     # Safety cross-checks
-    if normalized.get("F103_GUIDE_TEST") == 1:
-        warnings.append("警告：已开启 F103 台架固定指令测试（F103_GUIDE_TEST=1），正式发射前务必关闭！")
-    if normalized.get("GUIDE_AFTER_DONE") == 1:
-        warnings.append("警告：已开启录制后继续导引（GUIDE_AFTER_DONE=1），仅限台架调试，正式发射前务必关闭！")
     if "DART_DET_SMALL_AREA_MIN" in normalized and "DART_DET_AREA_MIN" in normalized:
         if normalized["DART_DET_SMALL_AREA_MIN"] >= normalized["DART_DET_AREA_MIN"]:
             errors.append("远距兜底最小面积必须小于主流程最小像素面积")

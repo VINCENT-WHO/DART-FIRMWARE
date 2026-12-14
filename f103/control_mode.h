@@ -62,10 +62,6 @@ static const uint32_t f103_neutral_us[4] = {
 /* 斜率限制 3 µs/ms（20ms 内最多 60 µs），抑制舵机抖动。 */
 #define F103_GUIDE_SLEW_US 3
 #define F103_GUIDE_SIGN_PITCH 1
-/* 固定指令测试：1=忽略收到的包，用下面的常量持续驱动舵面（台架观测用）。 */
-#define F103_GUIDE_TEST 0
-#define F103_GUIDE_TEST_WY10 0      /* 俯仰指令 0 */
-#define F103_GUIDE_TEST_WZ10 (-2000) /* 偏航指令 -200°/s（画面最左，已到限幅） */
 #define F103_GUIDE_SIGN_YAW 1
 
 /* BMI088 陀螺仪配置为 0x0F=0x00（±2000 °/s），换算为 0.1 °/s 单位。 */

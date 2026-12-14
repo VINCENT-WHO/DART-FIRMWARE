@@ -190,10 +190,6 @@ static void send_led(void)
 {
     unsigned led = state == ARMED ? 2 : state == RECORDING ? 3 : state == SAVING ? 4 :
                    state == DONE ? 5 : state == ERROR_STATE ? 6 : state == USB_READER ? 7 : 1;
-#if GUIDE_AFTER_DONE
-    /* 台架模式下 DONE 后继续导引：发送 LED 3，避免 F103 收到 LED 5 锁定舵面回中。 */
-    if (state == DONE && camera_mode && !usb_tf_connected()) led = 3;
-#endif
     char text[16]; snprintf(text, sizeof(text), "LED %u", led);
     wire_send(DART_COMMAND, text, (unsigned)strlen(text)); last_led_sent = HAL_GetTick();
 }
@@ -961,21 +957,6 @@ int main(void)
             state = USB_READER; send_led();
         }
         if (state == WAIT_BOOT && !auto_disabled && HAL_GetTick() - boot_tick >= 2500) prepare_session(0, 1, 1);
-        /* 录制结束后继续导引（默认关闭）：台架观察用，飞行用不到。 */
-#if GUIDE_AFTER_DONE
-        if (state == DONE && camera_mode && !usb_tf_connected()) {
-            if (!camera_running) { if (camera_start() == 0) camera_running = 1; }
-            if (camera_running) {
-                const uint8_t *bytes; uint32_t n, time; int slot = camera_take(&bytes, &n, &time);
-                if (slot >= 0) {
-                    if (DART_VIDEO_ROTATE_180) frame_rotate180((uint8_t *)bytes);
-                    dart_detection det;
-                    if (green_detect(bytes, &det) == 0) guide_tick(&det, time);
-                    camera_release((unsigned)slot);
-                }
-            }
-        }
-#endif
         if (state == PREPARING || state == ARMED || state == RECORDING) {
             drain_imu();
             const uint8_t *bytes; uint32_t n, time; int slot = camera_mode ? camera_take(&bytes, &n, &time) : -1;
