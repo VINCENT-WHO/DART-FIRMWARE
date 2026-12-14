@@ -7,7 +7,7 @@ import queue
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from pwm_debug import DEFAULT_PULSES, MAX_US, MIN_US, DebugWorker
+from pwm_debug import DEFAULT_PULSES, MAX_US, MIN_US, SIMULATED_NEUTRALS, DebugWorker
 from pwm_visual_theme import ACCENT, CANVAS, FONT, INK, LINE, MINT, MUTED, PAPER, install_theme
 
 
@@ -69,7 +69,7 @@ class PwmDebugApp:
         self.closing = False
         self.updating = False
         self.profile_changed = False
-        self.targets = list(DEFAULT_PULSES)
+        self.targets = list(SIMULATED_NEUTRALS if simulate else DEFAULT_PULSES)
         self.port = tk.StringVar(value=port or "")
         self.step = tk.StringVar(value="5")
         self.connection_text = tk.StringVar(value="离线模拟" if simulate else "未连接")
@@ -79,8 +79,8 @@ class PwmDebugApp:
         self.scales = [tk.DoubleVar(value=v) for v in self.targets]
         self.applied = [tk.StringVar(value="—") for _ in range(4)]
         self.labels = [tk.StringVar() for _ in range(4)]
-        self.neutrals = [tk.IntVar(value=v) for v in DEFAULT_PULSES]
-        self.neutral_text = [tk.StringVar(value=f"{v} µs") for v in DEFAULT_PULSES]
+        self.neutrals = [tk.IntVar(value=v) for v in self.targets]
+        self.neutral_text = [tk.StringVar(value=f"{v} µs") for v in self.targets]
         self._build()
         self.refresh_ports()
         self.root.protocol("WM_DELETE_WINDOW", self.close)

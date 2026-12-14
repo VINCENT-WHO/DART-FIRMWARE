@@ -24,8 +24,12 @@ static void normal_lifecycle(void)
     f103_control c; f103_control_init(&c, F103_MODE_NORMAL);
     dart_imu_session s = {0}; dart_imu sample = {0};
     assert(c.mode == F103_MODE_NORMAL && c.pwm_requested && c.imu_requested);
-    /* 中立点逐路不同（ch3 实测 1575），直接与配置表比对。 */
-    for (unsigned i = 0; i < 4; ++i) assert(c.pulses[i] == f103_neutral_us[i]);
+    /* 2026-12-13 标定值按通道顺序用于正常模式启动输出。 */
+    const uint32_t expected_neutral[4] = {1379u, 1458u, 1500u, 1511u};
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(c.pulses[i] == expected_neutral[i]);
+        assert(c.pulses[i] == f103_neutral_us[i]);
+    }
     assert(!f103_control_poll(&c, 13000));
     assert(!f103_control_poll(&c, UINT32_MAX));
     assert(!f103_control_poll(&c, 100));
@@ -87,7 +91,7 @@ static void debug_lifecycle(void)
     assert(!strcmp(f103_control_imu(&c, "IMU STOP", 1, 999999), "IMU STOPPED"));
     assert(!c.imu_requested && c.pwm_requested);
     f103_control_init(&c, F103_MODE_NORMAL);
-    assert(c.pwm_requested && c.imu_requested && c.watching && c.pulses[0] == 1500);
+    assert(c.pwm_requested && c.imu_requested && c.watching && c.pulses[0] == F103_NEUTRAL_US_1);
     f103_control_init(&c, F103_MODE_DEBUG);
     assert(!strcmp(f103_control_imu(&c, "IMU START", 0, 0), "IMU ERROR ID/CONFIG/CLOCK"));
     assert(!c.imu_requested);

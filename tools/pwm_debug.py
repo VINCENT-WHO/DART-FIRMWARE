@@ -9,7 +9,8 @@ import time
 
 MIN_US = 1000
 MAX_US = 2000
-DEFAULT_PULSES = (1500, 1500, 1575, 1500)
+DEFAULT_PULSES = (1379, 1458, 1500, 1511)
+SIMULATED_NEUTRALS = (1379, 1458, 1500, 1511)  # CH1–CH4, µs
 
 
 class ProtocolError(RuntimeError):
@@ -132,7 +133,7 @@ class _Protocol:
 class _SimulatedSerial:
     """Small protocol simulator. It never imports pyserial or opens a device."""
     def __init__(self):
-        self.pulses = list(DEFAULT_PULSES)
+        self.pulses = list(SIMULATED_NEUTRALS)
         self.pwm = False
         self.active = False
         self.pending = bytearray()

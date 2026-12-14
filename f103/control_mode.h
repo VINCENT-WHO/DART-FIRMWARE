@@ -18,13 +18,13 @@ typedef enum { F103_MODE_NORMAL = 0, F103_MODE_DEBUG = 1 } f103_mode;
 #error "DART_F103_DEBUG_MODE must be 0 or 1"
 #endif
 enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
-/* 四路舵机中点（零位）脉宽，单位 µs，由逐路实测确定（本轮标定结果）。
+/* 四路舵机中点（零位）脉宽，单位 µs，采用 2026-12-13 逐路标定结果。
  * 标定关系：每 75 µs 约 5°，即 15 µs/°（按度数给舵偏时用这个换算）。
- * 修改这四个值后必须重新编译并烧录控制板；正常模式上电即锁定到这四个值。 */
-#define F103_NEUTRAL_US_1 1500u    /* 1号中立点（统一 1500） */
-#define F103_NEUTRAL_US_2 1500u    /* 2号中立点（统一 1500） */
-#define F103_NEUTRAL_US_3 1575u    /* 3号实测中立点（其余 1500） */
-#define F103_NEUTRAL_US_4 1500u    /* 4号中立点（统一 1500） */
+ * 修改后须重新编译并烧录控制板；正常模式上电以这些值输出，自动控制以此叠加偏置。 */
+#define F103_NEUTRAL_US_1 1379u    /* CH1 / PA0 实测中立点 */
+#define F103_NEUTRAL_US_2 1458u    /* CH2 / PA1 实测中立点 */
+#define F103_NEUTRAL_US_3 1500u    /* CH3 / PA2 实测中立点 */
+#define F103_NEUTRAL_US_4 1511u    /* CH4 / PA3 实测中立点 */
 /* 触发判据：X 轴加速度绝对值 >3g，连续 20ms。±24g 量程 32768 LSB -> 3g = 4096。 */
 #define F103_TRIGGER_AXIS_LSB 4096
 static const uint32_t f103_neutral_us[4] = {

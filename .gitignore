@@ -5,6 +5,8 @@
 !/CMakeLists.txt
 !/CMakePresets.json
 !/requirements.txt
+!/combadartdebug.bat
+!/启动PWM界面.cmd
 !/*.jdebug
 !/f103/
 !/h750/

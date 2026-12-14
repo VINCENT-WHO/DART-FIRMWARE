@@ -1,0 +1,2306 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CombaDART · 参数调校与烧录工作台</title>
+<style>
+  :root {
+    --bg: #f8f7fc;
+    --surface: #ffffff;
+    --surface-subtle: #f3f1fa;
+    --surface-glass: rgba(255, 255, 255, 0.84);
+    --border: rgba(30, 20, 60, 0.085);
+    --border-strong: rgba(30, 20, 60, 0.16);
+    --text: #131022;
+    --text-secondary: #544e6b;
+    --text-muted: #8e88a6;
+    --accent: #6d28d9;
+    --accent-hover: #5b21b6;
+    --accent-soft: rgba(109, 40, 217, 0.09);
+    --accent-ring: rgba(109, 40, 217, 0.24);
+    --amber: #b45309;
+    --amber-bg: rgba(245, 158, 11, 0.12);
+    --amber-border: rgba(245, 158, 11, 0.30);
+    --danger: #be123c;
+    --danger-bg: rgba(225, 29, 72, 0.09);
+    --danger-border: rgba(225, 29, 72, 0.28);
+    --shadow-sm: 0 1px 2px rgba(24, 16, 48, 0.04);
+    --shadow-md: 0 8px 28px rgba(24, 16, 48, 0.09);
+    --shadow-lg: 0 24px 64px rgba(24, 16, 48, 0.17);
+    --slider-track: #e6e2f2;
+    --code-bg: #131022;
+    --code-text: #e9e5f8;
+    --radius-sm: 8px;
+    --radius-md: 14px;
+    --radius-lg: 18px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas, monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b0914;
+    --surface: #141022;
+    --surface-subtle: #1c1730;
+    --surface-glass: rgba(18, 14, 32, 0.84);
+    --border: rgba(196, 181, 253, 0.11);
+    --border-strong: rgba(196, 181, 253, 0.22);
+    --text: #f5f3ff;
+    --text-secondary: #b4acd0;
+    --text-muted: #776e96;
+    --accent: #9d6bff;
+    --accent-hover: #b088ff;
+    --accent-soft: rgba(157, 107, 255, 0.16);
+    --accent-ring: rgba(157, 107, 255, 0.32);
+    --amber: #fbbf24;
+    --amber-bg: rgba(251, 191, 36, 0.12);
+    --amber-border: rgba(251, 191, 36, 0.28);
+    --danger: #fb7185;
+    --danger-bg: rgba(251, 113, 133, 0.12);
+    --danger-border: rgba(251, 113, 133, 0.28);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 10px 30px rgba(4, 2, 12, 0.55);
+    --shadow-lg: 0 24px 64px rgba(4, 2, 12, 0.78);
+    --slider-track: #292242;
+    --code-bg: #08060f;
+    --code-text: #ddd6fe;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { min-height: 100%; }
+  body {
+    min-height: 100vh;
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+    transition: background 0.22s ease, color 0.22s ease;
+  }
+  [data-theme="dark"] body {
+    background-image: radial-gradient(ellipse 80% 42% at 50% -8%, rgba(124, 58, 237, 0.18), transparent 70%);
+    background-attachment: fixed;
+  }
+
+  /* ── Top Frosted Header ── */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: 62px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1120px;
+    height: 100%;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    user-select: none;
+  }
+  .brand-wordmark {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.12;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .brand-title {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text);
+  }
+  .brand-logo {
+    height: 24px;
+    width: auto;
+    display: block;
+    object-fit: contain;
+  }
+  .brand-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    letter-spacing: 0.02em;
+  }
+  [data-theme="light"] .logo-dark { display: none; }
+  [data-theme="dark"] .logo-light { display: none; }
+
+  /* Segmented Navigation */
+  .seg-nav {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    padding: 3px;
+    border-radius: 12px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 7px 16px;
+    border-radius: 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: all 0.18s ease;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+  }
+  .seg-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--accent);
+    display: none;
+  }
+  .seg-btn.has-dirty .seg-dot { display: inline-block; }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn {
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.16s ease;
+  }
+  .icon-btn:hover {
+    color: var(--text);
+    border-color: var(--border-strong);
+    background: var(--surface-subtle);
+  }
+  .icon-btn.square { width: 34px; padding: 0; justify-content: center; }
+
+  /* ── Main Container ── */
+  .container {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 26px 24px 136px;
+  }
+  .page-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .page-title {
+    font-size: 23px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .page-sub {
+    font-size: 13.5px;
+    color: var(--text-secondary);
+    margin-top: 3px;
+  }
+  .chip-pills {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .chip-pill {
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    padding: 4px 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--text-muted);
+  }
+  .status-dot.ok { background: var(--accent); }
+  .status-dot.warn { background: #f59e0b; }
+
+  /* Safety Alert Banner */
+  .banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--danger-border);
+    background: var(--danger-bg);
+    color: var(--danger);
+    font-size: 13px;
+    margin-bottom: 18px;
+  }
+  .banner.show { display: flex; }
+  .banner-btn {
+    border: 1px solid var(--danger-border);
+    background: var(--surface);
+    color: var(--danger);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  /* Group Cards */
+  .section-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 18px;
+    overflow: hidden;
+  }
+  .section-head {
+    padding: 16px 22px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .section-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .section-desc {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Split Layout for Kalman + Live Chart */
+  .kalman-split {
+    display: grid;
+    grid-template-columns: 1.18fr 0.82fr;
+  }
+  .kalman-chart-pane {
+    border-left: 1px solid var(--border);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: var(--surface-subtle);
+  }
+  @media (max-width: 900px) {
+    .kalman-split { grid-template-columns: 1fr; }
+    .kalman-chart-pane { border-left: none; border-top: 1px solid var(--border); }
+  }
+  .chart-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+  .chart-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .chart-toggle {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .chart-svg-wrap {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 10px 6px;
+  }
+  .chart-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .metric-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .metric-label {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .metric-val {
+    font-size: 14.5px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    margin-top: 1px;
+  }
+  .chart-legend {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 10px;
+  }
+  .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .leg-line { width: 14px; height: 2px; border-radius: 2px; }
+
+  /* Parameter Row */
+  .param-list { display: flex; flex-direction: column; }
+  .param-row {
+    padding: 13px 22px;
+    display: grid;
+    grid-template-columns: minmax(210px, 1.05fr) minmax(180px, 1.15fr) auto;
+    align-items: center;
+    gap: 16px;
+    border-bottom: 1px solid var(--border);
+    transition: background 0.14s ease;
+  }
+  .param-row:last-child { border-bottom: none; }
+  .param-row:hover { background: rgba(127, 127, 127, 0.025); }
+  .param-row.dirty { background: var(--accent-soft); }
+  @media (max-width: 780px) {
+    .param-row { grid-template-columns: 1fr; gap: 10px; }
+  }
+
+  .param-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .param-name-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .param-label {
+    font-size: 13.5px;
+    font-weight: 550;
+    color: var(--text);
+    cursor: help;
+    border-bottom: 1px dashed var(--border-strong);
+    padding-bottom: 1px;
+    transition: color 0.14s ease, border-color 0.14s ease;
+  }
+  .param-label:hover {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1.5px 6px;
+    border-radius: 6px;
+    letter-spacing: 0.01em;
+  }
+  .tag-cal {
+    background: var(--amber-bg);
+    color: var(--amber);
+    border: 1px solid var(--amber-border);
+  }
+  .tag-bench {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border: 1px solid var(--danger-border);
+  }
+  .param-macro-hint {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  /* Custom Range Slider */
+  .slider-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input[type="range"].dart-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 5px;
+    border-radius: 99px;
+    background: var(--slider-track);
+    outline: none;
+    cursor: pointer;
+  }
+  input[type="range"].dart-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 2px solid var(--accent);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+  }
+  input[type="range"].dart-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 4px var(--accent-ring);
+  }
+  .range-bound {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    min-width: 30px;
+    text-align: center;
+  }
+
+  /* Numeric Controls */
+  .ctrl-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    justify-content: flex-end;
+  }
+  .step-select {
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 0 6px;
+    cursor: pointer;
+    outline: none;
+  }
+  .nudge-btn {
+    width: 28px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.12s ease;
+  }
+  .nudge-btn:hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+  .nudge-btn:active { transform: scale(0.95); }
+
+  .num-input-box {
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 0 8px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .num-input-box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+  .num-input {
+    width: 68px;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .unit-lbl {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-left: 4px;
+    white-space: nowrap;
+  }
+  .reset-one {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    visibility: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    transition: all 0.14s ease;
+  }
+  .param-row.dirty .reset-one { visibility: visible; color: var(--accent); }
+  .reset-one:hover { background: var(--surface-subtle); color: var(--text); }
+
+  /* iOS Switch */
+  .switch-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch-text {
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--text-secondary);
+    min-width: 32px;
+    text-align: right;
+  }
+  .switch {
+    position: relative;
+    width: 42px;
+    height: 24px;
+    border-radius: 99px;
+    background: var(--slider-track);
+    border: 1px solid var(--border);
+    transition: background 0.2s ease;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { transform: translateX(18px); }
+  .switch.danger.on { background: var(--danger); border-color: var(--danger); }
+
+  /* ── Floating Tooltip ── */
+  .tooltip {
+    position: fixed;
+    z-index: 120;
+    max-width: 340px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 13px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-lg);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .tooltip.show { opacity: 1; transform: translateY(0); }
+  .tt-title { font-weight: 650; margin-bottom: 5px; font-size: 13px; }
+  .tt-desc { color: var(--text-secondary); margin-bottom: 7px; }
+  .tt-effect {
+    background: var(--surface-subtle);
+    border-radius: 8px;
+    padding: 7px 9px;
+    color: var(--text);
+    font-size: 12px;
+    margin-bottom: 7px;
+  }
+  .tt-foot {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  /* ── Sticky Bottom Action Dock ── */
+  .action-dock {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 50;
+    width: min(1072px, calc(100% - 32px));
+    background: var(--surface-glass);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    box-shadow: var(--shadow-md);
+    padding: 11px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .dock-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    min-width: 0;
+  }
+  .dock-badge {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .dock-badge.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .dock-buttons {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .btn {
+    height: 36px;
+    padding: 0 15px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+  .btn-soft {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent);
+  }
+  .btn-soft:hover:not(:disabled) {
+    border-color: var(--accent-ring);
+    background: var(--accent-soft);
+  }
+  .btn-danger {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger);
+  }
+
+  /* ── Modal Dialogs ── */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(10, 12, 16, 0.48);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(680px, 100%);
+    max-height: 88vh;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 20px;
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: modalIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes modalIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .modal-head {
+    padding: 18px 22px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-title { font-size: 16.5px; font-weight: 650; }
+  .modal-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 18px;
+    cursor: pointer;
+  }
+  .modal-close:hover { background: var(--surface-subtle); color: var(--text); }
+  .modal-body {
+    padding: 20px 22px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .modal-foot {
+    padding: 14px 22px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  /* Stepper & Progress */
+  .stepper {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .step-item {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 12px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .step-item.active {
+    border-color: var(--accent);
+    color: var(--text);
+    background: var(--accent-soft);
+  }
+  .step-item.done {
+    color: var(--accent);
+    border-color: var(--accent-ring);
+  }
+  .step-num {
+    width: 19px;
+    height: 19px;
+    border-radius: 99px;
+    background: var(--border);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .step-item.active .step-num, .step-item.done .step-num {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .log-box {
+    background: var(--code-bg);
+    color: var(--code-text);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    border-radius: 12px;
+    padding: 12px 14px;
+    max-height: 220px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  /* Flash Wizard Specific */
+  .wizard-tabs {
+    display: inline-flex;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    padding: 3px;
+    border-radius: 10px;
+    gap: 3px;
+  }
+  .wtab {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 6px 13px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .wtab.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .guide-box {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .guide-steps {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 13.5px;
+  }
+  .guide-steps li {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .guide-idx {
+    width: 21px;
+    height: 21px;
+    border-radius: 99px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    font-size: 11.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .usb-pill {
+    padding: 11px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  .usb-pill.ready {
+    border-color: var(--accent-ring);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .usb-pill.warn {
+    border-color: var(--amber-border);
+    background: var(--amber-bg);
+    color: var(--amber);
+  }
+  .pulse {
+    width: 9px;
+    height: 9px;
+    border-radius: 99px;
+    background: currentColor;
+    display: inline-block;
+    margin-right: 8px;
+    animation: pulseAnim 1.5s infinite;
+  }
+  @keyframes pulseAnim {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.82); }
+  }
+
+  .flash-meter {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .meter-card {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+  }
+  .meter-bar {
+    height: 6px;
+    border-radius: 99px;
+    background: var(--slider-track);
+    overflow: hidden;
+    margin: 7px 0 5px;
+  }
+  .meter-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 99px;
+  }
+  .callout-success {
+    border: 1px solid var(--accent-ring);
+    background: var(--accent-soft);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 13px 15px;
+    font-size: 13.5px;
+  }
+  .callout-warn {
+    border: 1px solid var(--amber-border);
+    background: var(--amber-bg);
+    color: var(--amber);
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 13px;
+  }
+  .callout-err {
+    border: 1px solid var(--danger-border);
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 13px;
+  }
+
+  .backup-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    font-size: 12.5px;
+    background: var(--surface-subtle);
+  }
+  .preset-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .text-input {
+    height: 36px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    padding: 0 12px;
+    font-family: inherit;
+    font-size: 13px;
+    flex: 1;
+    outline: none;
+  }
+  .text-input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+  .toast {
+    position: fixed;
+    top: 74px;
+    right: 24px;
+    z-index: 130;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 10px 15px;
+    box-shadow: var(--shadow-md);
+    font-size: 13px;
+    opacity: 0;
+    transform: translateY(-6px);
+    pointer-events: none;
+    transition: all 0.2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+  <!-- Sticky Frosted Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-wordmark">
+          <div class="brand-row">
+            <span class="brand-title">CombaDART</span>
+            <img class="brand-logo logo-light" src="/assets/dart-logo-ui@2x.png" alt="CombaDART Logo" />
+            <img class="brand-logo logo-dark" src="/assets/dart-logo-white.png" alt="CombaDART Logo" />
+          </div>
+          <span class="brand-sub">固件参数调校与烧录台</span>
+        </div>
+      </div>
+
+      <nav class="seg-nav" id="catNav"></nav>
+
+      <div class="top-actions">
+        <button class="icon-btn" id="btnPresets" title="保存或载入参数预设方案">预设方案</button>
+        <button class="icon-btn" id="btnReload" title="从源码头文件重新读取最新参数">同步源码</button>
+        <button class="icon-btn square" id="btnTheme" title="切换浅色 / 深色模式" aria-label="切换主题">
+          <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="container">
+    <div class="page-header">
+      <div>
+        <h1 class="page-title" id="pageTitle">加载中...</h1>
+        <p class="page-sub" id="pageSub"></p>
+      </div>
+      <div class="chip-pills" id="manifestPills"></div>
+    </div>
+
+    <div class="banner" id="benchBanner">
+      <span id="benchBannerText"></span>
+      <button class="banner-btn" id="btnDisableBench">一键关闭台架开关</button>
+    </div>
+
+    <div id="groupsRoot"></div>
+  </main>
+
+  <!-- Floating Tooltip -->
+  <div class="tooltip" id="tooltip">
+    <div class="tt-title" id="ttTitle"></div>
+    <div class="tt-desc" id="ttDesc"></div>
+    <div class="tt-effect" id="ttEffect"></div>
+    <div class="tt-foot" id="ttFoot"></div>
+  </div>
+
+  <!-- Sticky Bottom Action Bar -->
+  <div class="action-dock">
+    <div class="dock-status">
+      <span class="dock-badge" id="dirtyBadge">已与源码同步</span>
+      <span id="dockHint">将光标悬停在参数名称上可查看含义与调节效果</span>
+    </div>
+    <div class="dock-buttons">
+      <button class="btn" id="btnDiff" disabled>查看改动</button>
+      <button class="btn" id="btnRevert" disabled>还原</button>
+      <button class="btn btn-soft" id="btnBuild">编译固件</button>
+      <button class="btn btn-primary" id="btnFlash">烧录向导</button>
+    </div>
+  </div>
+
+  <!-- Diff Preview Modal -->
+  <div class="modal-backdrop" id="diffModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span class="modal-title">源码改动预览</span>
+        <button class="modal-close" data-close="diffModal">&times;</button>
+      </div>
+      <div class="modal-body" id="diffBody"></div>
+      <div class="modal-foot">
+        <span style="font-size:12px;color:var(--text-secondary)">点击「编译固件」时将安全写回上述头文件</span>
+        <button class="btn btn-primary" data-close="diffModal">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Build Modal -->
+  <div class="modal-backdrop" id="buildModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span class="modal-title">写入参数并编译固件</span>
+        <button class="modal-close" id="buildCloseBtn" data-close="buildModal">&times;</button>
+      </div>
+      <div class="modal-body" id="buildBody"></div>
+      <div class="modal-foot" id="buildFoot"></div>
+    </div>
+  </div>
+
+  <!-- Flash Wizard Modal -->
+  <div class="modal-backdrop" id="flashModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span class="modal-title">烧录向导</span>
+          <div class="wizard-tabs">
+            <button class="wtab active" data-wtab="f103">1. F103 控制板</button>
+            <button class="wtab" data-wtab="h750">2. H750 视觉板</button>
+            <button class="wtab" data-wtab="rollback">备份回滚</button>
+          </div>
+        </div>
+        <button class="modal-close" id="flashCloseBtn" data-close="flashModal">&times;</button>
+      </div>
+      <div class="modal-body" id="flashBody"></div>
+      <div class="modal-foot" id="flashFoot"></div>
+    </div>
+  </div>
+
+  <!-- Presets Modal -->
+  <div class="modal-backdrop" id="presetModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span class="modal-title">参数预设方案</span>
+        <button class="modal-close" data-close="presetModal">&times;</button>
+      </div>
+      <div class="modal-body" id="presetBody"></div>
+      <div class="modal-foot">
+        <button class="btn" id="btnRestoreDefaults">恢复推荐基准值</button>
+        <button class="btn btn-primary" data-close="presetModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const STATE = {
+  categories: [],
+  parameters: [],
+  paramMap: {},
+  savedValues: {},
+  values: {},
+  stepChoice: {},
+  manifests: {},
+  presets: [],
+  backups: [],
+  tools: {},
+  activeCat: 'vision',
+  simNoise: true,
+  usb: {},
+  usbTimer: null,
+  flashTab: 'f103',
+  activeJob: null,
+  jobTimer: null,
+};
+
+// ── Theme Toggle ──
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('dart_tuner_theme', theme);
+  const icon = document.getElementById('themeIcon');
+  if (theme === 'dark') {
+    icon.innerHTML = '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+  } else {
+    icon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
+  }
+}
+applyTheme(localStorage.getItem('dart_tuner_theme') || 'light');
+document.getElementById('btnTheme').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  applyTheme(cur === 'dark' ? 'light' : 'dark');
+});
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+// ── API Helpers ──
+async function apiGet(url) {
+  const r = await fetch(url);
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+async function apiPost(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json();
+  if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
+// ── Dirty Tracking ──
+function isParamDirty(pid) {
+  const p = STATE.paramMap[pid];
+  const a = Number(STATE.savedValues[pid]);
+  const b = Number(STATE.values[pid]);
+  if (p.codec === 'bool') return (a !== 0) !== (b !== 0);
+  const tol = p.codec === 'int' ? (0.49 / (p.scale || 1)) : 1e-6;
+  return Math.abs(a - b) > tol;
+}
+function getDirtyParams() {
+  return STATE.parameters.filter(p => isParamDirty(p.id));
+}
+function getAffectedChips() {
+  const chips = new Set();
+  for (const p of getDirtyParams()) {
+    for (const c of p.chips) chips.add(c);
+  }
+  return Array.from(chips).sort();
+}
+
+function fmtNum(p, v) {
+  if (p.codec === 'bool') return v ? '1' : '0';
+  const d = p.decimals || 0;
+  return Number(v).toFixed(d);
+}
+
+// ── Tooltip Engine ──
+const tooltipEl = document.getElementById('tooltip');
+function showTooltip(param, ev) {
+  document.getElementById('ttTitle').textContent = param.label;
+  document.getElementById('ttDesc').textContent = param.desc;
+  document.getElementById('ttEffect').textContent = '调节效果：' + param.effect;
+  document.getElementById('ttFoot').textContent = `${param.file} · #define ${param.macro}`;
+  tooltipEl.classList.add('show');
+  positionTooltip(ev);
+}
+function positionTooltip(ev) {
+  const pad = 14;
+  const w = tooltipEl.offsetWidth || 320;
+  const h = tooltipEl.offsetHeight || 140;
+  let x = ev.clientX + 14;
+  let y = ev.clientY + 16;
+  if (x + w > window.innerWidth - pad) x = window.innerWidth - w - pad;
+  if (y + h > window.innerHeight - pad) y = ev.clientY - h - 14;
+  if (x < pad) x = pad;
+  if (y < pad) y = pad;
+  tooltipEl.style.left = x + 'px';
+  tooltipEl.style.top = y + 'px';
+}
+function hideTooltip() {
+  tooltipEl.classList.remove('show');
+}
+
+// ── Kalman 10° Step Response Simulator (matches h750/guidance.c exactly) ──
+const FIXED_NOISE = [
+  0.22, -0.45, 0.31, -0.18, 0.52, -0.37, 0.14, -0.58,
+  0.41, -0.26, 0.35, -0.49, 0.19, -0.12, 0.44, -0.33,
+];
+function simulateKalmanStep() {
+  const qAcc = Math.max(0.01, Number(STATE.values['GUIDE_LOS_Q_ACC'] ?? 10.0));
+  const rVal = Math.max(0.01, Number(STATE.values['GUIDE_LOS_R'] ?? 1.0)) * 1e-4;
+  const lpMs = Math.max(0, Number(STATE.values['GUIDE_LOS_LP_MS'] ?? 0.0));
+  const dt = 0.025; // 40 Hz
+  const d2r = Math.PI / 180;
+  const r2d = 180 / Math.PI;
+  const noiseSigmaDeg = Math.sqrt(rVal) * r2d;
+
+  // Prime in steady state at 0 deg for 12 frames so P converges
+  let x0 = 0, x1 = 0, p00 = rVal, p01 = 0, p11 = 4.0, lp = 0;
+  function step(measRad) {
+    // kf2_predict
+    x0 += x1 * dt;
+    const dt2 = dt * dt, dt3 = dt2 * dt;
+    p00 = p00 + dt * (2 * p01 + dt * p11) + qAcc * (dt3 / 3);
+    p01 = p01 + dt * p11 + qAcc * (dt2 * 0.5);
+    p11 = p11 + qAcc * dt;
+    // lowpass
+    const alpha = (dt * 1000) / (lpMs + dt * 1000);
+    lp += (measRad - lp) * alpha;
+    // kf2_update
+    const y = lp - x0;
+    const s = p00 + rVal;
+    const k0 = p00 / s, k1 = p01 / s;
+    x0 += k0 * y;
+    x1 += k1 * y;
+    p00 -= k0 * p00;
+    p01 -= k0 * p01;
+    p11 -= k1 * p01;
+    return { x0, k0 };
+  }
+  let steadyK0 = 0.5;
+  for (let i = 0; i < 15; i++) steadyK0 = step(0).k0;
+
+  // Run 10° step from t=0..300ms (13 points: 0, 25, ..., 300ms)
+  const cleanOut = [];
+  const noisyMeas = [];
+  const noisyOut = [];
+
+  // Save steady P for noisy run
+  const sp00 = p00, sp01 = p01, sp11 = p11;
+
+  // Clean step
+  cleanOut.push({ t: -25, y: 0 });
+  let t90 = null, peak = 0;
+  for (let i = 0; i <= 12; i++) {
+    const t = i * 25;
+    const deg = step(10 * d2r).x0 * r2d;
+    cleanOut.push({ t, y: deg });
+    if (deg > peak) peak = deg;
+    if (t90 === null && deg >= 9.0) {
+      const prev = cleanOut[cleanOut.length - 2];
+      const frac = (9.0 - prev.y) / Math.max(1e-6, deg - prev.y);
+      t90 = Math.max(0, prev.t + frac * 25);
+    }
+  }
+
+  // Noisy step
+  x0 = 0; x1 = 0; p00 = sp00; p01 = sp01; p11 = sp11; lp = 0;
+  noisyMeas.push({ t: -25, y: 0 });
+  noisyOut.push({ t: -25, y: 0 });
+  for (let i = 0; i <= 12; i++) {
+    const t = i * 25;
+    const mDeg = 10 + FIXED_NOISE[i % FIXED_NOISE.length] * noiseSigmaDeg * 1.4;
+    noisyMeas.push({ t, y: mDeg });
+    noisyOut.push({ t, y: step(mDeg * d2r).x0 * r2d });
+  }
+
+  const overshoot = Math.max(0, (peak - 10) / 10 * 100);
+  const atten = Math.max(0, (1 - Math.sqrt(steadyK0)) * 100);
+  return { cleanOut, noisyMeas, noisyOut, t90, overshoot, atten, noiseSigmaDeg };
+}
+
+function renderKalmanChart() {
+  const host = document.getElementById('kalmanChartHost');
+  if (!host) return;
+  const sim = simulateKalmanStep();
+  const W = 360, H = 175, padL = 32, padR = 12, padT = 14, padB = 24;
+  const xMap = t => padL + ((t + 25) / 325) * (W - padL - padR);
+  const yMap = deg => H - padB - (Math.max(-1, Math.min(13, deg)) / 13) * (H - padT - padB);
+  const toPath = pts => pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xMap(pt.t).toFixed(1)},${yMap(pt.y).toFixed(1)}`).join(' ');
+
+  const refPath = `M${xMap(-25).toFixed(1)},${yMap(0).toFixed(1)} L${xMap(0).toFixed(1)},${yMap(0).toFixed(1)} L${xMap(0).toFixed(1)},${yMap(10).toFixed(1)} L${xMap(300).toFixed(1)},${yMap(10).toFixed(1)}`;
+  const activePts = STATE.simNoise ? sim.noisyOut : sim.cleanOut;
+  const measPath = STATE.simNoise ? toPath(sim.noisyMeas) : refPath;
+  const outPath = toPath(activePts);
+
+  const gridLines = [0, 5, 10].map(v => `
+    <line x1="${padL}" y1="${yMap(v).toFixed(1)}" x2="${W - padR}" y2="${yMap(v).toFixed(1)}" stroke="var(--border)" stroke-width="1" />
+    <text x="${padL - 6}" y="${(yMap(v) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--text-muted)">${v}°</text>
+  `).join('');
+  const xTicks = [0, 100, 200, 300].map(t => `
+    <text x="${xMap(t).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${t}ms</text>
+  `).join('');
+
+  host.innerHTML = `
+    <div class="chart-top">
+      <span class="chart-title">10° 阶跃响应预览（40 Hz）</span>
+      <label class="chart-toggle">
+        <input type="checkbox" id="chkSimNoise" ${STATE.simNoise ? 'checked' : ''} />
+        叠加 ${sim.noiseSigmaDeg.toFixed(2)}° 模拟抖动
+      </label>
+    </div>
+    <div class="chart-svg-wrap">
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block;">
+        ${gridLines}
+        ${xTicks}
+        <path d="${refPath}" fill="none" stroke="var(--text-muted)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.55" />
+        ${STATE.simNoise ? `<path d="${measPath}" fill="none" stroke="var(--text-muted)" stroke-width="1.3" opacity="0.65" />` : ''}
+        <path d="${outPath}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </div>
+    <div class="chart-metrics">
+      <div class="metric-box">
+        <div class="metric-label">追到 90% 滞后</div>
+        <div class="metric-val" style="color:${sim.t90 !== null && sim.t90 <= 60 ? 'var(--accent)' : 'var(--amber)'}">
+          ${sim.t90 !== null ? Math.round(sim.t90) + ' ms' : '>300 ms'}
+        </div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">超调量</div>
+        <div class="metric-val">${sim.overshoot.toFixed(1)}%</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">等效观测 σ</div>
+        <div class="metric-val">${sim.noiseSigmaDeg.toFixed(2)}°</div>
+      </div>
+    </div>
+    <div class="chart-legend">
+      <span class="leg-item"><span class="leg-line" style="background:var(--text-muted);opacity:.65"></span>相机输入</span>
+      <span class="leg-item"><span class="leg-line" style="background:var(--accent)"></span>卡尔曼输出</span>
+    </div>
+  `;
+  document.getElementById('chkSimNoise').addEventListener('change', e => {
+    STATE.simNoise = e.target.checked;
+    renderKalmanChart();
+  });
+}
+
+// ── Main Renderers ──
+function renderNav() {
+  const nav = document.getElementById('catNav');
+  const dirtyByCat = {};
+  for (const p of getDirtyParams()) dirtyByCat[p.category] = true;
+  nav.innerHTML = STATE.categories.map(c => `
+    <button class="seg-btn ${c.id === STATE.activeCat ? 'active' : ''} ${dirtyByCat[c.id] ? 'has-dirty' : ''}" data-cat="${c.id}">
+      <span>${c.label}</span><span class="seg-dot"></span>
+    </button>
+  `).join('');
+  nav.querySelectorAll('.seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      STATE.activeCat = btn.dataset.cat;
+      renderAll();
+    });
+  });
+}
+
+function renderManifestPills() {
+  const host = document.getElementById('manifestPills');
+  const items = ['f103', 'h750'].map(c => {
+    const m = STATE.manifests[c] || {};
+    const kb = m.flash_bytes ? (m.flash_bytes / 1024).toFixed(1) : '0';
+    const lim = Math.round((m.flash_limit || 1) / 1024);
+    return `
+      <div class="chip-pill" title="${m.ready ? `SHA256: ${m.sha256}\n更新于: ${m.updated_at}` : '尚未编译'}">
+        <span class="status-dot ${m.ready ? 'ok' : 'warn'}"></span>
+        <span>${c.toUpperCase()}</span>
+        <span style="color:var(--text-muted)">${m.ready ? `${kb}/${lim} KB` : '未编译'}</span>
+      </div>
+    `;
+  });
+  host.innerHTML = items.join('');
+}
+
+function renderBenchBanner() {
+  const active = [];
+  if (Number(STATE.values['F103_GUIDE_TEST']) === 1) active.push('F103 固定指令测试 (F103_GUIDE_TEST)');
+  if (Number(STATE.values['GUIDE_AFTER_DONE']) === 1) active.push('H750 录制后继续导引 (GUIDE_AFTER_DONE)');
+  const banner = document.getElementById('benchBanner');
+  if (active.length) {
+    document.getElementById('benchBannerText').textContent = `防呆提醒：当前已开启台架模式 [${active.join('、')}]，正式发射前请务必关闭！`;
+    banner.classList.add('show');
+  } else {
+    banner.classList.remove('show');
+  }
+}
+
+function renderDock() {
+  const dirty = getDirtyParams();
+  const chips = getAffectedChips();
+  const badge = document.getElementById('dirtyBadge');
+  const hint = document.getElementById('dockHint');
+  if (dirty.length) {
+    badge.textContent = `已修改 ${dirty.length} 项`;
+    badge.classList.add('active');
+    hint.textContent = `影响芯片：${chips.map(c => c.toUpperCase()).join(' + ')} · 请先编译再烧录`;
+    document.getElementById('btnDiff').disabled = false;
+    document.getElementById('btnRevert').disabled = false;
+  } else {
+    badge.textContent = '已与源码同步';
+    badge.classList.remove('active');
+    hint.textContent = '将光标悬停在参数名称上可查看含义与调节效果';
+    document.getElementById('btnDiff').disabled = true;
+    document.getElementById('btnRevert').disabled = true;
+  }
+}
+
+function sliderBackground(p, val) {
+  const pct = Math.max(0, Math.min(100, ((val - p.min) / (p.max - p.min)) * 100));
+  return `linear-gradient(to right, var(--accent) 0%, var(--accent) ${pct}%, var(--slider-track) ${pct}%, var(--slider-track) 100%)`;
+}
+
+function buildParamRow(p) {
+  const val = Number(STATE.values[p.id]);
+  const dirty = isParamDirty(p.id);
+  const row = document.createElement('div');
+  row.className = `param-row${dirty ? ' dirty' : ''}`;
+  row.dataset.pid = p.id;
+
+  // Left: Name + tags
+  const meta = document.createElement('div');
+  meta.className = 'param-meta';
+  const nameLine = document.createElement('div');
+  nameLine.className = 'param-name-line';
+  const lbl = document.createElement('span');
+  lbl.className = 'param-label';
+  lbl.textContent = p.label;
+  lbl.addEventListener('mouseenter', e => showTooltip(p, e));
+  lbl.addEventListener('mousemove', positionTooltip);
+  lbl.addEventListener('mouseleave', hideTooltip);
+  nameLine.appendChild(lbl);
+  if (p.needs_calibration) {
+    const t = document.createElement('span');
+    t.className = 'tag tag-cal';
+    t.textContent = '待实测';
+    nameLine.appendChild(t);
+  }
+  if (p.bench_only) {
+    const t = document.createElement('span');
+    t.className = 'tag tag-bench';
+    t.textContent = '仅台架';
+    nameLine.appendChild(t);
+  }
+  meta.appendChild(nameLine);
+  const hint = document.createElement('span');
+  hint.className = 'param-macro-hint';
+  hint.textContent = p.macro;
+  meta.appendChild(hint);
+  row.appendChild(meta);
+
+  if (p.codec === 'bool') {
+    const spacer = document.createElement('div');
+    row.appendChild(spacer);
+    const ctrl = document.createElement('div');
+    ctrl.className = 'ctrl-group';
+    const swWrap = document.createElement('div');
+    swWrap.className = 'switch-wrap';
+    const swText = document.createElement('span');
+    swText.className = 'switch-text';
+    swText.textContent = val ? '开启' : '关闭';
+    const sw = document.createElement('div');
+    sw.className = `switch${p.bench_only ? ' danger' : ''}${val ? ' on' : ''}`;
+    swWrap.append(swText, sw);
+    swWrap.addEventListener('click', () => setParamValue(p.id, Number(STATE.values[p.id]) ? 0 : 1));
+    const resetBtn = makeResetBtn(p.id);
+    ctrl.append(swWrap, resetBtn);
+    row.appendChild(ctrl);
+  } else {
+    // Middle: Slider
+    const sw = document.createElement('div');
+    sw.className = 'slider-wrap';
+    const lo = document.createElement('span');
+    lo.className = 'range-bound';
+    lo.textContent = p.min;
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.className = 'dart-slider';
+    slider.min = p.min;
+    slider.max = p.max;
+    slider.step = p.step;
+    slider.value = val;
+    slider.style.background = sliderBackground(p, val);
+    const hi = document.createElement('span');
+    hi.className = 'range-bound';
+    hi.textContent = p.max;
+    sw.append(lo, slider, hi);
+    row.appendChild(sw);
+
+    // Right: step select + nudge + input + unit + reset
+    const ctrl = document.createElement('div');
+    ctrl.className = 'ctrl-group';
+
+    const steps = p.fine_steps || [p.step];
+    if (!(p.id in STATE.stepChoice)) STATE.stepChoice[p.id] = p.step;
+    let stepSel = null;
+    if (steps.length > 1) {
+      stepSel = document.createElement('select');
+      stepSel.className = 'step-select';
+      stepSel.title = '加减按钮步长';
+      for (const s of steps) {
+        const opt = document.createElement('option');
+        opt.value = s;
+        opt.textContent = `±${s}`;
+        if (Math.abs(s - STATE.stepChoice[p.id]) < 1e-9) opt.selected = true;
+        stepSel.appendChild(opt);
+      }
+      stepSel.addEventListener('change', () => { STATE.stepChoice[p.id] = Number(stepSel.value); });
+      ctrl.appendChild(stepSel);
+    }
+
+    const btnMinus = document.createElement('button');
+    btnMinus.className = 'nudge-btn';
+    btnMinus.textContent = '−';
+    btnMinus.addEventListener('click', () => nudgeParam(p.id, -1));
+
+    const inputBox = document.createElement('div');
+    inputBox.className = 'num-input-box';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'num-input';
+    inp.value = fmtNum(p, val);
+    inputBox.appendChild(inp);
+    if (p.unit) {
+      const u = document.createElement('span');
+      u.className = 'unit-lbl';
+      u.textContent = p.unit;
+      inputBox.appendChild(u);
+    }
+
+    const btnPlus = document.createElement('button');
+    btnPlus.className = 'nudge-btn';
+    btnPlus.textContent = '+';
+    btnPlus.addEventListener('click', () => nudgeParam(p.id, +1));
+
+    const resetBtn = makeResetBtn(p.id);
+    ctrl.append(btnMinus, inputBox, btnPlus, resetBtn);
+    row.appendChild(ctrl);
+
+    slider.addEventListener('input', () => {
+      const v = Number(slider.value);
+      setParamValue(p.id, v, { skipFullRender: true, row, slider, inp });
+    });
+    const commitInput = () => {
+      const parsed = Number(inp.value.trim());
+      if (!Number.isFinite(parsed)) {
+        inp.value = fmtNum(p, STATE.values[p.id]);
+        showToast('请输入有效数字');
+        return;
+      }
+      const clamped = Math.max(p.min, Math.min(p.max, parsed));
+      if (clamped !== parsed) showToast(`${p.label} 已限制在安全范围 [${p.min}, ${p.max}]`);
+      setParamValue(p.id, clamped);
+    };
+    inp.addEventListener('change', commitInput);
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { inp.blur(); } });
+  }
+  return row;
+}
+
+function makeResetBtn(pid) {
+  const btn = document.createElement('button');
+  btn.className = 'reset-one';
+  btn.title = '还原为源码当前值';
+  btn.textContent = '↩';
+  btn.addEventListener('click', () => setParamValue(pid, STATE.savedValues[pid]));
+  return btn;
+}
+
+function nudgeParam(pid, dir) {
+  const p = STATE.paramMap[pid];
+  const step = STATE.stepChoice[pid] || p.step;
+  const next = Math.max(p.min, Math.min(p.max, Number(STATE.values[pid]) + dir * step));
+  setParamValue(pid, Number(next.toFixed(6)));
+}
+
+function setParamValue(pid, val, fast = null) {
+  const p = STATE.paramMap[pid];
+  STATE.values[pid] = p.codec === 'bool' ? (val ? 1 : 0) : Number(val);
+  if (fast && fast.skipFullRender) {
+    fast.inp.value = fmtNum(p, STATE.values[pid]);
+    fast.slider.style.background = sliderBackground(p, STATE.values[pid]);
+    fast.row.classList.toggle('dirty', isParamDirty(pid));
+    renderNav();
+    renderDock();
+    renderBenchBanner();
+    if (p.group === 'kalman') renderKalmanChart();
+  } else {
+    renderAll();
+  }
+}
+
+function renderGroups() {
+  const cat = STATE.categories.find(c => c.id === STATE.activeCat);
+  if (!cat) return;
+  document.getElementById('pageTitle').textContent = cat.label;
+  document.getElementById('pageSub').textContent = cat.subtitle;
+  const root = document.getElementById('groupsRoot');
+  root.innerHTML = '';
+
+  for (const grp of cat.groups) {
+    const params = STATE.parameters.filter(p => p.category === cat.id && p.group === grp.id);
+    const card = document.createElement('section');
+    card.className = 'section-card';
+    card.innerHTML = `
+      <div class="section-head">
+        <span class="section-title">${grp.title}</span>
+        <span class="section-desc">${grp.desc}</span>
+      </div>
+    `;
+
+    if (grp.id === 'kalman') {
+      const split = document.createElement('div');
+      split.className = 'kalman-split';
+      const list = document.createElement('div');
+      list.className = 'param-list';
+      params.forEach(p => list.appendChild(buildParamRow(p)));
+      const chartPane = document.createElement('div');
+      chartPane.className = 'kalman-chart-pane';
+      chartPane.id = 'kalmanChartHost';
+      split.append(list, chartPane);
+      card.appendChild(split);
+      root.appendChild(card);
+      renderKalmanChart();
+    } else {
+      const list = document.createElement('div');
+      list.className = 'param-list';
+      params.forEach(p => list.appendChild(buildParamRow(p)));
+      card.appendChild(list);
+      root.appendChild(card);
+    }
+  }
+}
+
+function renderAll() {
+  renderNav();
+  renderManifestPills();
+  renderBenchBanner();
+  renderGroups();
+  renderDock();
+}
+
+// ── Modals ──
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) {
+  document.getElementById(id).classList.remove('open');
+  if (id === 'flashModal') stopUsbPolling();
+}
+document.querySelectorAll('[data-close]').forEach(btn => {
+  btn.addEventListener('click', () => closeModal(btn.dataset.close));
+});
+
+// ── Diff Modal ──
+document.getElementById('btnDiff').addEventListener('click', async () => {
+  try {
+    const res = await apiPost('/api/preview', { values: STATE.values });
+    const body = document.getElementById('diffBody');
+    let html = '';
+    if (res.warnings.length) {
+      html += `<div class="callout-warn">${res.warnings.join('<br>')}</div>`;
+    }
+    if (!res.diffs.length) {
+      html += `<div style="color:var(--text-secondary)">当前数值与源码头文件完全一致。</div>`;
+    } else {
+      for (const d of res.diffs) {
+        html += `<div style="font-size:12.5px;font-weight:600">${d.file}</div><pre class="log-box">${escapeHtml(d.diff)}</pre>`;
+      }
+    }
+    body.innerHTML = html;
+    openModal('diffModal');
+  } catch (e) {
+    showToast('校验失败：' + e.message);
+  }
+});
+
+// ── Revert & Bench Quick-Off ──
+document.getElementById('btnRevert').addEventListener('click', () => {
+  STATE.values = { ...STATE.savedValues };
+  renderAll();
+  showToast('已还原全部未编译的改动');
+});
+document.getElementById('btnDisableBench').addEventListener('click', () => {
+  STATE.values['F103_GUIDE_TEST'] = 0;
+  STATE.values['GUIDE_AFTER_DONE'] = 0;
+  renderAll();
+  showToast('已关闭所有台架测试开关');
+});
+document.getElementById('btnReload').addEventListener('click', async () => {
+  await loadInitialState();
+  showToast('已从源码头文件重新加载最新参数');
+});
+
+// ── Build Modal & Job Polling ──
+document.getElementById('btnBuild').addEventListener('click', () => openBuildModal());
+
+async function openBuildModal(autoNextFlash = false) {
+  let preview;
+  try {
+    preview = await apiPost('/api/preview', { values: STATE.values });
+  } catch (e) {
+    showToast('参数校验未通过：' + e.message);
+    return;
+  }
+  const affected = preview.affected.length ? preview.affected : ['f103', 'h750'];
+  const body = document.getElementById('buildBody');
+  const foot = document.getElementById('buildFoot');
+
+  body.innerHTML = `
+    ${preview.warnings.length ? `<div class="callout-warn">${preview.warnings.join('<br>')}</div>` : ''}
+    <div style="font-size:13.5px;color:var(--text-secondary)">
+      ${preview.diffs.length
+        ? `即将把 <b>${preview.diffs.length}</b> 个头文件的参数变更写入源码并交叉编译：`
+        : `当前参数与源码一致，可选择目标重新编译确认产物：`}
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <label class="chip-pill" style="cursor:pointer;padding:7px 14px;">
+        <input type="checkbox" id="chkBuildF103" ${affected.includes('f103') ? 'checked' : ''} /> F103 控制板 (dart_f103)
+      </label>
+      <label class="chip-pill" style="cursor:pointer;padding:7px 14px;">
+        <input type="checkbox" id="chkBuildH750" ${affected.includes('h750') ? 'checked' : ''} /> H750 视觉板 (dart_h750)
+      </label>
+    </div>
+    ${preview.diffs.length ? `<details><summary style="font-size:12.5px;color:var(--text-secondary);cursor:pointer;">展开查看 ${preview.diffs.length} 个头文件 Diff</summary><pre class="log-box" style="margin-top:8px;">${escapeHtml(preview.diffs.map(d => d.diff).join('\n\n'))}</pre></details>` : ''}
+  `;
+  foot.innerHTML = `
+    <button class="btn" data-close="buildModal" onclick="closeModal('buildModal')">取消</button>
+    <button class="btn btn-primary" id="btnStartBuild">确认写入并开始编译</button>
+  `;
+  openModal('buildModal');
+
+  document.getElementById('btnStartBuild').addEventListener('click', async () => {
+    const targets = [];
+    if (document.getElementById('chkBuildF103').checked) targets.push('f103');
+    if (document.getElementById('chkBuildH750').checked) targets.push('h750');
+    if (!targets.length) { showToast('请至少选择一个编译目标'); return; }
+    try {
+      const res = await apiPost('/api/build', { values: STATE.values, targets });
+      pollBuildJob(res.job.id, autoNextFlash);
+    } catch (e) {
+      showToast('启动编译失败：' + e.message);
+    }
+  });
+}
+
+function pollBuildJob(jid, autoNextFlash) {
+  const body = document.getElementById('buildBody');
+  const foot = document.getElementById('buildFoot');
+  document.getElementById('buildCloseBtn').disabled = true;
+
+  async function tick() {
+    try {
+      const job = await apiGet(`/api/job/${jid}`);
+      const stepperHtml = `<div class="stepper">${job.stages.map((st, idx) => {
+        const cls = idx < job.stage_index || job.status === 'succeeded' ? 'done' : (idx === job.stage_index ? 'active' : '');
+        return `<div class="step-item ${cls}"><span class="step-num">${cls === 'done' ? '✓' : idx + 1}</span><span>${st}</span></div>`;
+      }).join('')}</div>`;
+
+      let resultHtml = '';
+      if (job.status === 'succeeded') {
+        STATE.manifests = job.result.manifests;
+        await reloadSavedValuesOnly();
+        const cards = ['f103', 'h750'].map(c => {
+          const m = STATE.manifests[c];
+          const pct = Math.min(100, (m.flash_bytes / m.flash_limit) * 100).toFixed(1);
+          return `
+            <div class="meter-card">
+              <div style="display:flex;justify-content:space-between;font-weight:600">
+                <span>${c.toUpperCase()} · ${m.version || '—'}</span>
+                <span>${(m.flash_bytes / 1024).toFixed(1)} / ${Math.round(m.flash_limit / 1024)} KB</span>
+              </div>
+              <div class="meter-bar"><div class="meter-fill" style="width:${pct}%"></div></div>
+              <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">SHA256: ${m.sha256.slice(0, 16)}…</div>
+            </div>
+          `;
+        }).join('');
+        resultHtml = `
+          <div class="callout-success"><b>编译成功</b>（耗时 ${job.elapsed_s}s）· 参数已写入源码并通过产物校验。</div>
+          <div class="flash-meter">${cards}</div>
+        `;
+      } else if (job.status === 'failed') {
+        resultHtml = `<div class="callout-err"><b>编译失败</b>：${escapeHtml(job.error)}</div>`;
+      }
+
+      body.innerHTML = `
+        ${stepperHtml}
+        ${resultHtml}
+        <details ${job.status === 'failed' ? 'open' : ''}>
+          <summary style="font-size:12.5px;color:var(--text-secondary);cursor:pointer;">编译日志（${job.logs.length} 行 · ${job.elapsed_s}s）</summary>
+          <pre class="log-box" style="margin-top:8px;">${escapeHtml(job.logs.join('\n'))}</pre>
+        </details>
+      `;
+
+      if (job.status === 'running') {
+        foot.innerHTML = `<span style="font-size:12.5px;color:var(--text-secondary)">正在执行：${job.stage_text}…</span><button class="btn" disabled>编译中…</button>`;
+        STATE.jobTimer = setTimeout(tick, 500);
+      } else {
+        document.getElementById('buildCloseBtn').disabled = false;
+        if (job.status === 'succeeded') {
+          foot.innerHTML = `
+            <button class="btn" onclick="closeModal('buildModal')">完成</button>
+            <button class="btn btn-primary" id="btnGoFlashNow">进入烧录向导 →</button>
+          `;
+          document.getElementById('btnGoFlashNow').addEventListener('click', () => {
+            closeModal('buildModal');
+            openFlashModal();
+          });
+          if (autoNextFlash) {
+            closeModal('buildModal');
+            openFlashModal();
+          }
+        } else {
+          foot.innerHTML = `<button class="btn btn-primary" onclick="closeModal('buildModal')">关闭</button>`;
+        }
+      }
+    } catch (e) {
+      document.getElementById('buildCloseBtn').disabled = false;
+      showToast('查询编译状态出错：' + e.message);
+    }
+  }
+  tick();
+}
+
+// ── Guided Flash Wizard Modal ──
+document.getElementById('btnFlash').addEventListener('click', () => openFlashModal());
+
+document.querySelectorAll('.wtab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (STATE.activeJob) return;
+    STATE.flashTab = btn.dataset.wtab;
+    document.querySelectorAll('.wtab').forEach(b => b.classList.toggle('active', b === btn));
+    renderFlashBody();
+  });
+});
+
+function openFlashModal() {
+  const affected = getAffectedChips();
+  if (affected.length === 1 && affected[0] === 'h750') STATE.flashTab = 'h750';
+  else STATE.flashTab = 'f103';
+  document.querySelectorAll('.wtab').forEach(b => b.classList.toggle('active', b.dataset.wtab === STATE.flashTab));
+  openModal('flashModal');
+  renderFlashBody();
+  startUsbPolling();
+}
+
+function startUsbPolling() {
+  stopUsbPolling();
+  const poll = async () => {
+    try {
+      STATE.usb = await apiGet('/api/usb');
+      if (!STATE.activeJob) renderFlashUsbBadgeOnly();
+    } catch (_) {}
+  };
+  poll();
+  STATE.usbTimer = setInterval(poll, 1400);
+}
+function stopUsbPolling() {
+  if (STATE.usbTimer) { clearInterval(STATE.usbTimer); STATE.usbTimer = null; }
+}
+
+function renderFlashUsbBadgeOnly() {
+  const slot = document.getElementById('usbStatusSlot');
+  if (!slot) return;
+  const u = STATE.usb || {};
+  if (STATE.flashTab === 'f103') {
+    if (u.f103_dap) {
+      slot.className = 'usb-pill ready';
+      slot.innerHTML = `<span><span class="pulse"></span><b>已连接 DartDAP</b>${u.f103_com ? `（${u.f103_com}）` : ''}</span><span style="font-size:12px">就绪</span>`;
+    } else {
+      slot.className = 'usb-pill';
+      slot.innerHTML = `<span><span class="pulse"></span>等待插入 F103 DAP 面（VID_2E3C）…</span><span style="font-size:12px;color:var(--text-muted)">未检测到</span>`;
+    }
+  } else if (STATE.flashTab === 'h750') {
+    if (u.h750_dfu) {
+      slot.className = 'usb-pill ready';
+      slot.innerHTML = `<span><span class="pulse"></span><b>已进入 H750 DFU 模式</b>（0483:DF11）</span><span style="font-size:12px">就绪</span>`;
+    } else if (u.h750_msc) {
+      slot.className = 'usb-pill warn';
+      slot.innerHTML = `<span><span class="pulse"></span><b>检测到 U 盘读卡模式（0483:5720）</b> · 请重新按住 BOOT 再短按 RST</span><span style="font-size:12px">未进 DFU</span>`;
+    } else {
+      slot.className = 'usb-pill';
+      slot.innerHTML = `<span><span class="pulse"></span>等待 H750 进入 DFU 模式（0483:DF11）…</span><span style="font-size:12px;color:var(--text-muted)">未检测到</span>`;
+    }
+  }
+}
+
+function renderFlashBody() {
+  const body = document.getElementById('flashBody');
+  const foot = document.getElementById('flashFoot');
+  const dirty = getDirtyParams();
+  const dirtyWarn = dirty.length
+    ? `<div class="callout-warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+         <span>防呆提醒：当前还有 <b>${dirty.length}</b> 项参数未编译，直接烧录将是旧产物。</span>
+         <button class="btn btn-soft" style="height:28px;font-size:12px;" id="btnCompileFirst">先编译再烧录</button>
+       </div>`
+    : '';
+
+  if (STATE.flashTab === 'f103') {
+    const m = STATE.manifests.f103 || {};
+    body.innerHTML = `
+      ${dirtyWarn}
+      <div class="guide-box">
+        <div style="font-weight:600;font-size:14px;">步骤 1 · 连接控制板（F103）</div>
+        <ol class="guide-steps">
+          <li><span class="guide-idx">1</span>将 Type-C 数据线插入板子的 <b>DAP 面</b>（无需按任何按键）。</li>
+          <li><span class="guide-idx">2</span>等待下方状态灯变绿，点击开始烧录；脚本将<b>自动整片备份至 D:\\固件备份\\</b>并回读校验。</li>
+        </ol>
+      </div>
+      <div class="usb-pill" id="usbStatusSlot"><span><span class="pulse"></span>正在检测 USB 设备…</span></div>
+      <div class="meter-card">
+        <div style="display:flex;justify-content:space-between;font-weight:600;">
+          <span>待烧录产物：dart_f103.bin（${m.version || '未编译'}）</span>
+          <span>${m.ready ? `${(m.flash_bytes / 1024).toFixed(1)} / 64 KB` : '不可用'}</span>
+        </div>
+        <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);margin-top:4px;">
+          SHA256: ${m.sha256 || '—'} · 更新：${m.updated_at || '—'}
+        </div>
+      </div>
+    `;
+    foot.innerHTML = `
+      <button class="btn" onclick="closeModal('flashModal')">关闭</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" id="btnNextToH750">跳过 → 烧 H750</button>
+        <button class="btn btn-primary" id="btnDoFlashF103" ${m.ready ? '' : 'disabled'}>开始安全烧录 F103</button>
+      </div>
+    `;
+    renderFlashUsbBadgeOnly();
+    document.getElementById('btnNextToH750').addEventListener('click', () => switchFlashTab('h750'));
+    document.getElementById('btnDoFlashF103').addEventListener('click', () => triggerFlash('f103'));
+  } else if (STATE.flashTab === 'h750') {
+    const m = STATE.manifests.h750 || {};
+    body.innerHTML = `
+      ${dirtyWarn}
+      <div class="guide-box">
+        <div style="font-weight:600;font-size:14px;">步骤 2 · 翻转并进入 H750 DFU 模式</div>
+        <ol class="guide-steps">
+          <li><span class="guide-idx">1</span>拔下数据线，翻转插入 <b>H750 方向</b> Type-C 口。</li>
+          <li><span class="guide-idx">2</span><b>按住 BOOT 键不松</b> → 短按一下 <b>RST 键</b> → 再松开 BOOT 键。</li>
+          <li><span class="guide-idx">3</span>确认下方变为绿色 <b>0483:DF11</b> 后点击开始烧录（自动双备份 + 128KB 回读校验）。</li>
+        </ol>
+      </div>
+      <div class="usb-pill" id="usbStatusSlot"><span><span class="pulse"></span>正在检测 USB 设备…</span></div>
+      <div class="meter-card">
+        <div style="display:flex;justify-content:space-between;font-weight:600;">
+          <span>待烧录产物：dart_h750.bin（${m.version || '未编译'}）</span>
+          <span>${m.ready ? `${(m.flash_bytes / 1024).toFixed(1)} / 128 KB` : '不可用'}</span>
+        </div>
+        <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);margin-top:4px;">
+          SHA256: ${m.sha256 || '—'} · 更新：${m.updated_at || '—'}
+        </div>
+      </div>
+    `;
+    foot.innerHTML = `
+      <button class="btn" onclick="switchFlashTab('f103')">← 返回 F103</button>
+      <button class="btn btn-primary" id="btnDoFlashH750" ${m.ready ? '' : 'disabled'}>开始安全烧录 H750</button>
+    `;
+    renderFlashUsbBadgeOnly();
+    document.getElementById('btnDoFlashH750').addEventListener('click', () => triggerFlash('h750'));
+  } else {
+    // Rollback tab
+    const rows = (STATE.backups || []).map(b => `
+      <div class="backup-row">
+        <div>
+          <div style="font-weight:600">${b.chip.toUpperCase()} · ${b.name}</div>
+          <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">SHA256: ${b.sha256 || '—'} · ${Math.round(b.size / 1024)} KB</div>
+        </div>
+        <button class="btn btn-danger" style="height:30px;font-size:12px;" data-restore-chip="${b.chip}" data-restore-path="${escapeAttr(b.path)}">恢复此备份</button>
+      </div>
+    `).join('');
+    body.innerHTML = `
+      <div style="font-size:13px;color:var(--text-secondary)">以下为 <code>D:\\固件备份\\</code> 中最近保存的烧录前原片备份，可随时一键回滚（回滚前同样会自动备份当前片内固件）：</div>
+      ${rows || '<div style="color:var(--text-muted);font-size:13px;">暂未发现历史备份目录。</div>'}
+    `;
+    foot.innerHTML = `
+      <span style="font-size:12px;color:var(--text-muted)">恢复前请确保对应板子已连接（F103 DAP / H750 DFU）</span>
+      <button class="btn" onclick="closeModal('flashModal')">关闭</button>
+    `;
+    body.querySelectorAll('[data-restore-path]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const chip = btn.dataset.restoreChip;
+        const path = btn.dataset.restorePath;
+        if (confirm(`确认将 ${chip.toUpperCase()} 回滚到此历史备份？\n${path}`)) {
+          triggerFlash(chip, path);
+        }
+      });
+    });
+  }
+
+  const cf = document.getElementById('btnCompileFirst');
+  if (cf) {
+    cf.addEventListener('click', () => {
+      closeModal('flashModal');
+      openBuildModal(true);
+    });
+  }
+}
+
+function switchFlashTab(tab) {
+  STATE.flashTab = tab;
+  document.querySelectorAll('.wtab').forEach(b => b.classList.toggle('active', b.dataset.wtab === tab));
+  renderFlashBody();
+}
+
+async function triggerFlash(chip, restorePath = null) {
+  try {
+    const res = await apiPost('/api/flash', { chip, restore: restorePath });
+    STATE.activeJob = res.job.id;
+    pollFlashJob(res.job.id, chip);
+  } catch (e) {
+    showToast('启动烧录失败：' + e.message);
+  }
+}
+
+function pollFlashJob(jid, chip) {
+  const body = document.getElementById('flashBody');
+  const foot = document.getElementById('flashFoot');
+  document.getElementById('flashCloseBtn').disabled = true;
+
+  async function tick() {
+    try {
+      const job = await apiGet(`/api/job/${jid}`);
+      const stepperHtml = `<div class="stepper">${job.stages.map((st, idx) => {
+        const cls = idx < job.stage_index || job.status === 'succeeded' ? 'done' : (idx === job.stage_index ? 'active' : '');
+        return `<div class="step-item ${cls}"><span class="step-num">${cls === 'done' ? '✓' : idx + 1}</span><span>${st}</span></div>`;
+      }).join('')}</div>`;
+
+      let banner = '';
+      if (job.status === 'running') {
+        banner = `<div class="usb-pill ready"><span><span class="pulse"></span><b>正在${job.title}</b> · 请勿拔线或断电（${job.elapsed_s}s）</span><span>${job.stage_text}</span></div>`;
+      } else if (job.status === 'succeeded') {
+        if (job.result.backups) STATE.backups = job.result.backups;
+        if (chip === 'f103') {
+          banner = `
+            <div class="callout-success">
+              <b>F103 烧录并全片回读校验通过（PASS）！</b>（耗时 ${job.elapsed_s}s）
+              ${job.result.status_text ? `<pre class="log-box" style="margin-top:8px;max-height:130px;">${escapeHtml(job.result.status_text)}</pre>` : ''}
+            </div>
+          `;
+        } else {
+          banner = `
+            <div class="callout-success">
+              <b>H750 烧录并 128KB 回读校验通过（PASS）！</b>（耗时 ${job.elapsed_s}s）<br>
+              <span style="display:inline-block;margin-top:6px;font-weight:650;">下一步操作：请立即短按一次 <u>RST 键</u>（不要按 BOOT）重启板子，等待绿灯慢闪变常亮即就绪！</span>
+            </div>
+          `;
+        }
+      } else {
+        banner = `<div class="callout-err"><b>烧录未通过</b>：${escapeHtml(job.error)}<br><span style="font-size:12px;">请检查 Type-C 接触面、DFU 模式或换一根数据线后重试。</span></div>`;
+      }
+
+      body.innerHTML = `
+        ${stepperHtml}
+        ${banner}
+        <details ${job.status === 'failed' ? 'open' : ''}>
+          <summary style="font-size:12.5px;color:var(--text-secondary);cursor:pointer;">烧录终端日志（${job.logs.length} 行）</summary>
+          <pre class="log-box" style="margin-top:8px;">${escapeHtml(job.logs.join('\n'))}</pre>
+        </details>
+      `;
+
+      if (job.status === 'running') {
+        foot.innerHTML = `<span style="font-size:12px;color:var(--text-muted)">已自动整片备份旧固件，校验完成后才判定成功</span><button class="btn" disabled>烧录中…</button>`;
+        setTimeout(tick, 600);
+      } else {
+        STATE.activeJob = null;
+        document.getElementById('flashCloseBtn').disabled = false;
+        if (job.status === 'succeeded' && chip === 'f103') {
+          foot.innerHTML = `
+            <button class="btn" onclick="closeModal('flashModal')">完成退出</button>
+            <button class="btn btn-primary" onclick="switchFlashTab('h750')">继续 → 翻转烧录 H750</button>
+          `;
+        } else {
+          foot.innerHTML = `
+            <button class="btn" onclick="renderFlashBody()">返回向导</button>
+            <button class="btn btn-primary" onclick="closeModal('flashModal')">完成</button>
+          `;
+        }
+      }
+    } catch (e) {
+      STATE.activeJob = null;
+      document.getElementById('flashCloseBtn').disabled = false;
+      showToast('查询烧录状态出错：' + e.message);
+    }
+  }
+  tick();
+}
+
+// ── Presets Modal ──
+document.getElementById('btnPresets').addEventListener('click', () => {
+  renderPresetsModal();
+  openModal('presetModal');
+});
+function renderPresetsModal() {
+  const body = document.getElementById('presetBody');
+  const listHtml = (STATE.presets || []).map((pr, i) => `
+    <div class="preset-item">
+      <div>
+        <div style="font-weight:600">${escapeHtml(pr.name)}</div>
+        <div style="font-size:11.5px;color:var(--text-muted)">保存于 ${pr.saved_at || '—'}</div>
+      </div>
+      <button class="btn btn-soft" style="height:30px;font-size:12px;" data-load-preset="${i}">载入</button>
+    </div>
+  `).join('');
+
+  body.innerHTML = `
+    <div style="display:flex;gap:8px;">
+      <input type="text" class="text-input" id="presetNameInput" placeholder="给当前参数起个名字，如：室外强光 / 保守首飞…" />
+      <button class="btn btn-primary" id="btnSavePreset">保存当前参数</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${listHtml || '<div style="font-size:13px;color:var(--text-muted)">暂无已保存的预设方案。</div>'}
+    </div>
+  `;
+  document.getElementById('btnSavePreset').addEventListener('click', async () => {
+    const name = document.getElementById('presetNameInput').value.trim();
+    if (!name) { showToast('请先输入预设名称'); return; }
+    try {
+      const res = await apiPost('/api/presets/save', { name, values: STATE.values });
+      STATE.presets = res.presets;
+      renderPresetsModal();
+      showToast(`已保存预设「${name}」`);
+    } catch (e) {
+      showToast('保存失败：' + e.message);
+    }
+  });
+  body.querySelectorAll('[data-load-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pr = STATE.presets[Number(btn.dataset.loadPreset)];
+      for (const p of STATE.parameters) {
+        if (p.id in pr.values) STATE.values[p.id] = pr.values[p.id];
+      }
+      renderAll();
+      closeModal('presetModal');
+      showToast(`已载入预设「${pr.name}」，点击编译即可生效`);
+    });
+  });
+}
+
+document.getElementById('btnRestoreDefaults').addEventListener('click', () => {
+  for (const p of STATE.parameters) STATE.values[p.id] = p.default;
+  renderAll();
+  closeModal('presetModal');
+  showToast('已填入推荐基准参数（尚未写入源码）');
+});
+
+// ── Utils & Boot ──
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g, '&quot;');
+}
+
+async function reloadSavedValuesOnly() {
+  const data = await apiGet('/api/state');
+  STATE.savedValues = { ...data.values };
+  STATE.values = { ...data.values };
+  STATE.manifests = data.manifests;
+  STATE.backups = data.backups;
+  renderAll();
+}
+
+async function loadInitialState() {
+  const data = await apiGet('/api/state');
+  STATE.categories = data.categories;
+  STATE.parameters = data.parameters;
+  STATE.paramMap = Object.fromEntries(data.parameters.map(p => [p.id, p]));
+  STATE.savedValues = { ...data.values };
+  STATE.values = { ...data.values };
+  STATE.manifests = data.manifests;
+  STATE.presets = data.presets;
+  STATE.backups = data.backups;
+  STATE.tools = data.tools;
+  renderAll();
+}
+
+loadInitialState().catch(e => {
+  document.getElementById('pageTitle').textContent = '连接本地服务失败';
+  document.getElementById('pageSub').textContent = e.message;
+});
+</script>
+</body>
+</html>
