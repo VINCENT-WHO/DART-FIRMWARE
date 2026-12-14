@@ -442,22 +442,30 @@ static void cancel_preparation(void)
     /* 仅删除本次尚未触发、由本程序新建的空会话，不碰任何已有采集文件。 */
     stop_stream();
     if (camera_running) { camera_stop(); camera_running = 0; }
-    if (video_open) { f_close(&video); f_unlink(video_path); video_open = 0; }
-    if (log_open) { f_close(&logfile); f_unlink(log_path); log_open = 0; }
-    if (csv_open) { f_close(&csvfile); f_unlink(csv_path); csv_open = 0; }
-    if (det_open) { f_close(&detfile); f_unlink(det_path); det_open = 0; }
-    if (directory[0]) f_unlink(directory);
+    keepalive();
+    if (video_open) { if (!fs_disk_is_offline()) { f_close(&video); f_unlink(video_path); } video_open = 0; }
+    keepalive();
+    if (log_open) { if (!fs_disk_is_offline()) { f_close(&logfile); f_unlink(log_path); } log_open = 0; }
+    keepalive();
+    if (csv_open) { if (!fs_disk_is_offline()) { f_close(&csvfile); f_unlink(csv_path); } csv_open = 0; }
+    keepalive();
+    if (det_open) { if (!fs_disk_is_offline()) { f_close(&detfile); f_unlink(det_path); } det_open = 0; }
+    keepalive();
+    if (directory[0] && !fs_disk_is_offline()) f_unlink(directory);
     release_card(); pre_count = 0;
 }
 
 static int export_csv(void)
 {
     /* 高速采集结束后才转换CSV；避免每毫秒格式化文本影响采样和录像。 */
+    if (fs_disk_is_offline()) return -1;
+    keepalive();
     FIL input; dart_parser decode = {0}; dart_packet packet;
     if (f_open(&input, log_path, FA_READ) != FR_OK) return -1;
     unsigned used = 0; int error = 0; UINT count;
     for (;;) {
-        if (f_read(&input, convert_buffer, sizeof(convert_buffer), &count) != FR_OK) { error = 1; break; }
+        keepalive();
+        if (fs_disk_is_offline() || f_read(&input, convert_buffer, sizeof(convert_buffer), &count) != FR_OK) { error = 1; break; }
         if (!count) break;
         for (unsigned i = 0; i < count; i++) {
             if (dart_parse(&decode, convert_buffer[i], &packet) != 1) continue;
@@ -472,19 +480,23 @@ static int export_csv(void)
             memcpy(log_buffer + used, line, (unsigned)n); used += (unsigned)n; csv_rows++;
         }
         if (error) break;
-        if (HAL_GetTick() - last_led_sent >= 500) send_led();
+        keepalive();
     }
-    if (used && write_exact(&csvfile, log_buffer, used) != FR_OK) error = 1;
+    if (!error && used && write_exact(&csvfile, log_buffer, used) != FR_OK) error = 1;
+    keepalive();
     if (f_close(&input) != FR_OK || decode.errors || decode.count || csv_rows != saved_imu) error = 1;
     return error ? -1 : 0;
 }
 static int export_filter(void)
 {
+    if (fs_disk_is_offline()) return -1;
+    keepalive();
     FIL output;
     if(f_open(&output,filter_path,FA_WRITE|FA_CREATE_NEW)!=FR_OK)return -1;
     int error=write_exact(&output,green_filter_csv_header,(UINT)strlen(green_filter_csv_header))!=FR_OK;
     unsigned used=0;
     for(uint32_t i=0;i<filter_log.stored && !error;++i) {
+        if (fs_disk_is_offline()) { error = 1; break; }
         char line[GREEN_FILTER_CSV_LINE_CAPACITY];
         int n=green_filter_csv_line(line,sizeof(line),i+1,&filter_log.rows[i]);
         if(n<0 || (unsigned)n>=sizeof(line)){error=1;break;}
@@ -493,21 +505,25 @@ static int export_filter(void)
             used=0;
         }
         memcpy(log_buffer+used,line,(unsigned)n);used+=(unsigned)n;
-        if(HAL_GetTick()-last_led_sent>=500)send_led();
+        keepalive();
     }
     if(!error && used && write_exact(&output,log_buffer,used)!=FR_OK)error=1;
+    keepalive();
     if(f_close(&output)!=FR_OK)error=1;
     return error ? -1 : 0;
 }
 static int export_profile(void)
 {
     /* 相机、IMU及原始文件均已停止/关闭；复用日志缓冲，不在采集期写耗时CSV。 */
+    if (fs_disk_is_offline()) return -1;
+    keepalive();
     FIL output;
     if (f_open(&output, profile_path, FA_WRITE | FA_CREATE_NEW) != FR_OK) return -1;
     int error = write_exact(&output, record_profile_csv_header,
                             (UINT)strlen(record_profile_csv_header)) != FR_OK;
     unsigned used = 0;
     for (uint32_t i = 0; i < frame_profile.stored && !error; ++i) {
+        if (fs_disk_is_offline()) { error = 1; break; }
         char line[RECORD_PROFILE_CSV_LINE_CAPACITY];
         int n = record_profile_csv_line(line, sizeof(line), i + 1, &frame_profile.rows[i]);
         if (n < 0 || (unsigned)n >= sizeof(line)) { error = 1; break; }
@@ -516,9 +532,10 @@ static int export_profile(void)
             used = 0;
         }
         memcpy(log_buffer + used, line, (unsigned)n); used += (unsigned)n;
-        if (HAL_GetTick() - last_led_sent >= 500) send_led();
+        keepalive();
     }
     if (!error && used && write_exact(&output, log_buffer, used) != FR_OK) error = 1;
+    keepalive();
     if (f_close(&output) != FR_OK) error = 1;
     return error ? -1 : 0;
 }
@@ -597,6 +614,8 @@ static void write_profile_info(FIL *info)
 }
 static void write_info(void)
 {
+    if (fs_disk_is_offline()) { failed = 1; return; }
+    keepalive();
     FIL info;
     if (f_open(&info, info_path, FA_WRITE | FA_CREATE_NEW) != FR_OK) { failed = 1; return; }
     char text[2400];
@@ -610,6 +629,7 @@ static void write_info(void)
         "IMU原始记录=%lu条；CSV=%lu行；序号缺口=%lu。\r\n"
         "IMU队列溢出=%lu；串口CRC错误=%lu；UART错误=%lu。\r\n"
         "录像期间相机丢帧=%lu；无效帧=%lu；相机错误位=%lu。\r\n"
+        "SD写盘：最大单次耗时=%lums；瞬断自动恢复=%lu次（失败=%lu次）。\r\n"
         "机载识别：评估帧=%lu；命中绿灯帧=%lu；中心坐标详见DETECT.CSV。\r\n"
         "处理耗时（累计）：图像处理=%lums；绘图=%lums；JPEG编码=%lums；保存=%lums；全帧=%lums。\r\n"
         "数据：IMU.CSV可直接用Excel打开，表头含单位；IMU.DLG保留原始数据和视频帧时间。\r\n"
@@ -630,12 +650,14 @@ static void write_info(void)
         (unsigned long)(parser.errors - session_crc_errors), (unsigned long)(uart_errors - session_uart_errors),
         (unsigned long)(camera_drops - start_camera_drops), (unsigned long)(camera_invalid - start_camera_invalid),
         (unsigned long)camera_errors,
+        (unsigned long)max_write_ms, (unsigned long)fs_disk_recoveries, (unsigned long)fs_disk_recovery_fails,
         (unsigned long)det_evals, (unsigned long)det_hits,
         (unsigned long)(t_detect_us / 1000), (unsigned long)(t_annotate_us / 1000),
         (unsigned long)(t_encode_us / 1000), (unsigned long)(t_write_us / 1000),
         (unsigned long)(t_frame_us / 1000));
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(&info, text, (UINT)n) != FR_OK) failed = 1;
     write_profile_info(&info);
+    keepalive();
     if (f_close(&info) != FR_OK) failed = 1;
 }
 static void close_session(void)
@@ -650,41 +672,62 @@ static void close_session(void)
         if (!saved_frames) failed = 1;
     }
     state = SAVING; send_led();
-    if (video_open && !failed) {
+    if (video_open && saved_frames > 0 && !fs_disk_is_offline()) {
+        /* 即使中途出现 IMU 溢出/相机异常等 failed，只要 SD 在线且已有完整帧，
+         * 仍回到最后一个完整帧末尾补写 idx1 与 AVI 头，保证已录制的视频可正常播放。 */
+        int vid_err = f_lseek(&video, 224u + movi_bytes) != FR_OK;
         uint8_t header[224], index[16]; memcpy(index, "idx1", 4); dart_put32(index + 4, saved_frames * 16);
-        if (write_exact(&video, index, 8) != FR_OK) failed = 1;
-        for (unsigned i = 0; i < saved_frames && !failed; i++) {
+        if (!vid_err && write_exact(&video, index, 8) != FR_OK) vid_err = 1;
+        for (unsigned i = 0; i < saved_frames && !vid_err && !fs_disk_is_offline(); i++) {
             memcpy(index, "00dc", 4); dart_put32(index + 4, 16); dart_put32(index + 8, offsets[i]); dart_put32(index + 12, sizes[i]);
-            if (write_exact(&video, index, 16) != FR_OK) failed = 1;
+            if (write_exact(&video, index, 16) != FR_OK) vid_err = 1;
         }
         uint32_t bytes = (uint32_t)f_tell(&video);
         uint32_t span = saved_frames > 1 ? (uint32_t)((uint64_t)(last_frame - first_frame) * saved_frames / (saved_frames - 1)) : 40000;
-        if (f_truncate(&video) != FR_OK) failed = 1;
+        keepalive();
+        if (!vid_err && !fs_disk_is_offline() && f_truncate(&video) != FR_OK) vid_err = 1;
         dart_avi_header(header, saved_frames, span, bytes, movi_bytes, biggest, 320, 240);
-        if (f_lseek(&video, 0) != FR_OK || write_exact(&video, header, sizeof(header)) != FR_OK) failed = 1;
+        keepalive();
+        if (!vid_err && !fs_disk_is_offline() &&
+            (f_lseek(&video, 0) != FR_OK || write_exact(&video, header, sizeof(header)) != FR_OK)) vid_err = 1;
+        if (vid_err) failed = 1;
     }
-    if (video_open) { if (f_close(&video) != FR_OK) failed = 1; video_open = 0; }
+    if (video_open) {
+        keepalive();
+        if (fs_disk_is_offline() || f_close(&video) != FR_OK) failed = 1;
+        video_open = 0;
+    }
     char summary[76];
     snprintf(summary, sizeof(summary), "END frames=%lu imu=%lu gaps=%lu fail=%u",
              (unsigned long)saved_frames, (unsigned long)saved_imu, (unsigned long)imu_gaps, failed);
     log_event(summary);
     if (log_open) {
-        if (flush_log() || f_truncate(&logfile) != FR_OK) failed = 1;
-        if (f_close(&logfile) != FR_OK) failed = 1;
+        keepalive();
+        if (fs_disk_is_offline() || flush_log() || f_truncate(&logfile) != FR_OK) failed = 1;
+        keepalive();
+        if (fs_disk_is_offline() || f_close(&logfile) != FR_OK) failed = 1;
         log_open = 0;
     }
     if (csv_open) {
-        if (export_csv()) failed = 1;
-        if (f_truncate(&csvfile) != FR_OK) failed = 1;
-        if (f_close(&csvfile) != FR_OK) failed = 1;
+        if (!fs_disk_is_offline()) {
+            if (export_csv()) failed = 1;
+            keepalive();
+            if (fs_disk_is_offline() || f_truncate(&csvfile) != FR_OK) failed = 1;
+            keepalive();
+            if (fs_disk_is_offline() || f_close(&csvfile) != FR_OK) failed = 1;
+        } else failed = 1;
         csv_open = 0;
     }
     if (det_open) {
-        if (f_truncate(&detfile) != FR_OK) failed = 1;
-        if (f_close(&detfile) != FR_OK) failed = 1;
+        if (!fs_disk_is_offline()) {
+            keepalive();
+            if (f_truncate(&detfile) != FR_OK) failed = 1;
+            keepalive();
+            if (fs_disk_is_offline() || f_close(&detfile) != FR_OK) failed = 1;
+        } else failed = 1;
         det_open = 0;
     }
-    if (camera_mode) {
+    if (camera_mode && !fs_disk_is_offline()) {
         uint32_t export_begin = board_micros();
         profile_export_failed = export_profile() != 0;
         profile_export_us = board_micros() - export_begin;
@@ -692,22 +735,30 @@ static void close_session(void)
         export_begin=board_micros();filter_export_failed=export_filter()!=0;
         filter_export_us=board_micros()-export_begin;
         if(filter_export_failed)failed=1;
+    } else if (camera_mode) {
+        profile_export_failed = filter_export_failed = 1;
+        failed = 1;
     }
     /* 转换完成后追加最终标记；FINAL覆盖采集、CSV转换和耗时导出的结果。 */
-    if (f_open(&logfile, log_path, FA_WRITE | FA_OPEN_EXISTING) == FR_OK) {
+    keepalive();
+    if (!fs_disk_is_offline() && f_open(&logfile, log_path, FA_WRITE | FA_OPEN_EXISTING) == FR_OK) {
         log_open = 1;
         if (f_lseek(&logfile, f_size(&logfile)) != FR_OK) failed = 1;
         snprintf(summary, sizeof(summary), "FINAL failed=%u csv_rows=%lu", failed, (unsigned long)csv_rows);
         log_event(summary); if (flush_log()) failed = 1;
+        keepalive();
         if (f_close(&logfile) != FR_OK) failed = 1; log_open = 0;
     } else failed = 1;
-    write_info(); release_card(); state = failed ? ERROR_STATE : DONE; send_led();
+    if (!fs_disk_is_offline()) write_info(); else failed = 1;
+    keepalive();
+    release_card(); state = failed ? ERROR_STATE : DONE; send_led();
     reply("SESSION END id=%06lX frames=%lu imu=%lu failed=%u",
           (unsigned long)session_token, (unsigned long)saved_frames, (unsigned long)saved_imu, failed);
     reply("SESSION FILE %s CSV=%lu", directory[0] ? directory : csv_path, (unsigned long)csv_rows);
-    reply("SESSION ERR gaps=%lu qdrop=%lu crc=%lu uart=%lu write_ms=%lu",
+    reply("SESSION ERR gaps=%lu qdrop=%lu crc=%lu uart=%lu write_ms=%lu sdrec=%lu",
           (unsigned long)imu_gaps, (unsigned long)(imu_overflows - session_imu_overflows),
-          (unsigned long)(parser.errors - session_crc_errors), (unsigned long)(uart_errors - session_uart_errors), (unsigned long)max_write_ms);
+          (unsigned long)(parser.errors - session_crc_errors), (unsigned long)(uart_errors - session_uart_errors),
+          (unsigned long)max_write_ms, (unsigned long)fs_disk_recoveries);
 }
 
 static int select_paths(uint32_t token, unsigned auto_mode)
@@ -765,6 +816,7 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
     pre_head = pre_count = 0; first_imu = 1; memset(&trigger, 0, sizeof(trigger));
     session_imu_overflows = imu_overflows; session_crc_errors = parser.errors; session_uart_errors = uart_errors;
     directory[0] = 0; state = PREPARING; send_led(); usb_tf_set_busy(1);
+    fs_disk_session_reset();
     if (camera_mode) { keepalive(); step = "CAMCONF"; if ((code = camera_configure()) != 0) goto fail; }
     if (camera_mode) { keepalive(); step = "JPEG HW INIT"; if ((code = jpeg_hw_prepare(DART_JPEG_QUALITY)) != 0) goto fail; }
     keepalive(); step = "MOUNT"; if ((code = f_mount(&fs, "0:", 1)) != FR_OK) goto fail;
@@ -894,6 +946,7 @@ int main(void)
     g_boot_stage = 1; uart_init();
     int clock = board_clock_start(); g_boot_stage = 2; uart_init();
     HAL_Delay(200); int storage = board_storage_start(); g_boot_stage = 3;
+    fs_disk_set_keepalive(keepalive);
     __HAL_RCC_D2SRAM1_CLK_ENABLE(); __HAL_RCC_D2SRAM2_CLK_ENABLE(); __HAL_RCC_D2SRAM3_CLK_ENABLE(); __DSB();
     HAL_NVIC_SetPriority(SysTick_IRQn, 0, 0); uart_init(); usb_tf_start();
     g_boot_stage = 4; uint32_t boot_tick = HAL_GetTick();

@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import param_schema as ps  # noqa: E402
-import param_tuner as pt  # noqa: E402
+import param_tuner_macos as pt_macos  # noqa: E402
+import param_tuner_win as pt_win  # noqa: E402
 
 
 class ParamSchemaTests(unittest.TestCase):
@@ -80,7 +81,7 @@ class ParamSchemaTests(unittest.TestCase):
 
 
 class ParamTunerServerTests(unittest.TestCase):
-    def _dispatch(self, method: str, path: str, body: dict | None = None):
+    def _dispatch(self, module, method: str, path: str, body: dict | None = None):
         import io
 
         payload = json.dumps(body).encode("utf-8") if body is not None else b""
@@ -104,40 +105,82 @@ class ParamTunerServerTests(unittest.TestCase):
                 pass
 
         sock = _FakeSocket(raw_req)
-        pt.TunerHandler(sock, ("127.0.0.1", 0), None)
+        module.TunerHandler(sock, ("127.0.0.1", 0), None)
         raw_resp = sock._w.getvalue()
         head, _, resp_body = raw_resp.partition(b"\r\n\r\n")
         status_code = int(head.splitlines()[0].split()[1])
         return status_code, resp_body
 
     def test_http_endpoints_serve_ui_assets_and_preview(self):
-        code, html_bytes = self._dispatch("GET", "/")
-        self.assertEqual(code, 200)
-        html = html_bytes.decode("utf-8")
-        self.assertIn("DART", html)
-        self.assertIn("dart-logo-ui@2x.png", html)
-        self.assertIn("dart-logo-white.png", html)
+        with tempfile.TemporaryDirectory() as td:
+            fake_backup_root = Path(td) / "backups"
+            for name, mod in (("win", pt_win), ("macos", pt_macos)):
+                with self.subTest(variant=name):
+                    old_backup_root = mod.BACKUP_ROOT
+                    mod.BACKUP_ROOT = fake_backup_root
+                    try:
+                        code, html_bytes = self._dispatch(mod, "GET", "/")
+                        self.assertEqual(code, 200)
+                        html = html_bytes.decode("utf-8")
+                        self.assertIn("DART", html)
+                        self.assertIn("dart-logo-ui@2x.png", html)
+                        self.assertIn("dart-logo-white.png", html)
 
-        for asset in ("dart-logo-ui@2x.png", "dart-logo-white.png"):
-            code, png = self._dispatch("GET", f"/assets/{asset}")
-            self.assertEqual(code, 200)
-            self.assertTrue(png.startswith(b"\x89PNG"))
+                        for asset in ("dart-logo-ui@2x.png", "dart-logo-white.png"):
+                            code, png = self._dispatch(mod, "GET", f"/assets/{asset}")
+                            self.assertEqual(code, 200)
+                            self.assertTrue(png.startswith(b"\x89PNG"))
 
-        code, state_bytes = self._dispatch("GET", "/api/state")
-        self.assertEqual(code, 200)
-        state = json.loads(state_bytes.decode("utf-8"))
-        self.assertEqual(len(state["categories"]), 3)
-        self.assertEqual(len(state["parameters"]), len(ps.PARAMETERS))
-        self.assertIn("f103", state["manifests"])
-        self.assertIn("h750", state["manifests"])
+                        code, state_bytes = self._dispatch(mod, "GET", "/api/state")
+                        self.assertEqual(code, 200)
+                        state = json.loads(state_bytes.decode("utf-8"))
+                        self.assertEqual(len(state["categories"]), 3)
+                        self.assertEqual(len(state["parameters"]), len(ps.PARAMETERS))
+                        self.assertIn("f103", state["manifests"])
+                        self.assertIn("h750", state["manifests"])
 
-        code, prev_bytes = self._dispatch("POST", "/api/preview", {"values": {"GUIDE_KQ": 9.5}})
-        self.assertEqual(code, 200)
-        prev = json.loads(prev_bytes.decode("utf-8"))
-        self.assertTrue(prev["ok"])
-        self.assertEqual(prev["affected"], ["h750"])
-        self.assertEqual(len(prev["diffs"]), 1)
-        self.assertIn("9.5f", prev["diffs"][0]["diff"])
+                        code, prev_bytes = self._dispatch(mod, "POST", "/api/preview", {"values": {"GUIDE_KQ": 9.5}})
+                        self.assertEqual(code, 200)
+                        prev = json.loads(prev_bytes.decode("utf-8"))
+                        self.assertTrue(prev["ok"])
+                        self.assertEqual(prev["affected"], ["h750"])
+                        self.assertEqual(len(prev["diffs"]), 1)
+                        self.assertIn("9.5f", prev["diffs"][0]["diff"])
+                    finally:
+                        mod.BACKUP_ROOT = old_backup_root
+
+    def test_macos_ioreg_usb_parser_detects_dap_dfu_and_msc(self):
+        sample = """
++-o DartDAP@01100000  <class IOUSBHostDevice>
+  | {
+  |   "USB Product Name" = "AT32 CMSIS-DAP"
+  |   "idVendor" = 11836
+  |   "idProduct" = 20513
+  | }
++-o STM32 BOOTLOADER@01200000  <class IOUSBHostDevice>
+  | {
+  |   "USB Product Name" = "STM32  BOOTLOADER"
+  |   "idVendor" = 1155
+  |   "idProduct" = 57105
+  | }
+"""
+        parsed = pt_macos._parse_macos_ioreg_usb(sample)
+        self.assertTrue(parsed["f103_dap"])
+        self.assertEqual(parsed["f103_label"], "AT32 CMSIS-DAP")
+        self.assertTrue(parsed["h750_dfu"])
+        self.assertFalse(parsed["h750_msc"])
+
+        msc_sample = """
++-o DART_CAM@01200000  <class IOUSBHostDevice>
+  | {
+  |   "USB Product Name" = "STM32 Mass Storage"
+  |   "idVendor" = 1155
+  |   "idProduct" = 22304
+  | }
+"""
+        msc = pt_macos._parse_macos_ioreg_usb(msc_sample)
+        self.assertFalse(msc["h750_dfu"])
+        self.assertTrue(msc["h750_msc"])
 
 
 if __name__ == "__main__":

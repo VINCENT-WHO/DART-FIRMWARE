@@ -119,6 +119,43 @@ static void sd_test(void)
 }
 
 
+/* 运行期 TF 卡瞬断后的快速恢复：复位 SDMMC1 外设并重新完成 1-bit -> 4-bit
+ * 初始化，校验卡容量与扇区大小不变；不清空 fs_disk_write_enabled 与 part_offset。 */
+int board_storage_reinit(void)
+{
+    if (!g_report.pll_ok || !g_report.blocks) return -1;
+    HAL_NVIC_DisableIRQ(SDMMC1_IRQn);
+    SDMMC1->MASK = 0U;
+    SDMMC1->IDMACTRL = 0U;
+    SDMMC1->DCTRL = 0U;
+    __HAL_RCC_SDMMC1_FORCE_RESET();
+    __HAL_RCC_SDMMC1_RELEASE_RESET();
+    HAL_NVIC_ClearPendingIRQ(SDMMC1_IRQn);
+    memset(&hsd1, 0, sizeof(hsd1));
+    hsd1.Instance = SDMMC1;
+    hsd1.Init.ClockEdge = SDMMC_CLOCK_EDGE_RISING;
+    hsd1.Init.ClockPowerSave = SDMMC_CLOCK_POWER_SAVE_DISABLE;
+    hsd1.Init.BusWide = SDMMC_BUS_WIDE_1B;
+    hsd1.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_ENABLE;
+    hsd1.Init.ClockDiv = sd_clock_div;
+    if (HAL_SD_Init(&hsd1) != HAL_OK) {
+        g_report.sd_error = HAL_SD_GetError(&hsd1);
+        return -2;
+    }
+    HAL_SD_CardInfoTypeDef info;
+    if (HAL_SD_GetCardInfo(&hsd1, &info) != HAL_OK ||
+        info.LogBlockNbr != g_report.blocks || info.LogBlockSize != g_report.block_size) {
+        g_report.sd_error = HAL_SD_GetError(&hsd1);
+        return -3;
+    }
+    if (HAL_SD_ConfigWideBusOperation(&hsd1, SDMMC_BUS_WIDE_4B) != HAL_OK) {
+        g_report.sd_error = HAL_SD_GetError(&hsd1);
+        return -4;
+    }
+    g_report.sd_error = 0;
+    return 0;
+}
+
 int board_clock_start(void){return clock_init()==HAL_OK?0:-1;}
 int board_storage_start(void){sd_test();return g_report.sd_crc_match?0:-2;}
 unsigned board_sd_ready(void){return g_report.sd_crc_match;}

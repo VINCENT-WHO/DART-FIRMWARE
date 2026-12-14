@@ -169,6 +169,9 @@
 #define  TICK_INT_PRIORITY            (0x0FUL) /*!< tick interrupt priority */
 #define  USE_RTOS                     0
 #define  USE_SD_TRANSCEIVER           0U       /*!< use uSD Transceiver */
+/* 限制 ST HAL SDMMC 软件轮询超时（默认 0xFFFFFFFF 约 49.7 天），防止 TF 卡瞬断时
+ * HAL_SD_Init/HAL_SD_Abort/ConfigWideBus 永久卡死并导致 F103 心跳超时。 */
+#define  SDMMC_SWDATATIMEOUT          200U
 #define  USE_SPI_CRC                  1U       /*!< use CRC in SPI */
 #define  USE_FLASH_ECC                0U       /*!< use ECC error management in FLASH */
 #define  USE_SDIO_TRANSCEIVER         0U       /*!< use SDIO Transceiver */

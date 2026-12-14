@@ -43,7 +43,7 @@ from param_schema import (  # noqa: E402
 BUILD_DIR = ROOT / "build" / "native"
 BACKUP_ROOT = ROOT.parent / "固件备份"
 PRESET_DIR = ROOT / "build" / "param_presets"
-UI_HTML = TOOLS_DIR / "param_tuner_ui.html"
+UI_HTML = TOOLS_DIR / "param_tuner_ui_win.html"
 ASSETS_DIR = TOOLS_DIR / "assets"
 
 # Fixed workstation defaults from docs/烧录教程.md, overridable via environment variables

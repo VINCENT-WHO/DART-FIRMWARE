@@ -5,7 +5,8 @@
 !/CMakeLists.txt
 !/CMakePresets.json
 !/requirements.txt
-!/combadartdebug.bat
+!/combadartdebug_win.bat
+!/combadartdebug_macos.command
 !/启动PWM界面.cmd
 !/*.jdebug
 !/f103/
