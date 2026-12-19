@@ -22,7 +22,7 @@ enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
  * 标定关系：每 75 µs 约 5°，即 15 µs/°（按度数给舵偏时用这个换算）。
  * 修改后须重新编译并烧录控制板；正常模式上电以这些值输出，自动控制以此叠加偏置。 */
 #define F103_NEUTRAL_US_1 1379u    /* CH1 / PA0 实测中立点 */
-#define F103_NEUTRAL_US_2 1325u    /* CH2 / PA1 实测中立点（再小 1°） */
+#define F103_NEUTRAL_US_2 1445u    /* CH2 / PA1 实测中立点（再调大 1°） */
 #define F103_NEUTRAL_US_3 1500u    /* CH3 / PA2 实测中立点 */
 #define F103_NEUTRAL_US_4 1511u    /* CH4 / PA3 实测中立点 */
 /* 触发判据：X 轴加速度绝对值 >3g，连续 20ms。±24g 量程 32768 LSB -> 3g = 4096。 */
@@ -54,8 +54,8 @@ static const uint32_t f103_neutral_us[4] = {
  * Kw 取理论安全值：一阶环 + 纯延迟，相位裕度 45° → K·τ = π/4，τ≈55ms（上限 ~14.3/s）。
  * bq 俯仰与偏航舵效量级相同，修复 ±2000°/s 换算后将偏航内环先回调至与俯仰对称的 8.0/s
  * （原 916÷4 = 229 即 14.3/s 为上限，实测若偏航偏慢可在此区间上调）。 */
-#define F103_GUIDE_KW_PITCH_Q4 128 /* 俯仰内环 8.0 /s，Q4 */
-#define F103_GUIDE_KW_YAW_Q4 128   /* 偏航内环 8.0 /s，Q4（待实测微调，上限 ~229） */
+#define F103_GUIDE_KW_PITCH_Q4 96  /* 俯仰内环 6.0 /s，Q4 */
+#define F103_GUIDE_KW_YAW_Q4 96    /* 偏航内环 6.0 /s，Q4（待实测微调，上限 ~229） */
 #define F103_GUIDE_V10  170        /* 实测初速 17.0 m/s（单位 0.1 m/s），与 CFD 标定速度一致 */
 #define F103_GUIDE_TIMEOUT_US 100000u
 #define F103_GUIDE_MAX_US 225
