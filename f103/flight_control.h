@@ -12,7 +12,7 @@ typedef struct {
     volatile unsigned guiding;
     /* 主循环关中断写，TIM3 读。 */
     volatile int16_t w10[2];
-    volatile unsigned have_guide;
+    volatile unsigned have_guide, neutral_requested;
     volatile uint32_t guide_us;
 } f103_flight;
 
@@ -54,10 +54,25 @@ static inline void f103_recorder_change(f103_flight *f, unsigned previous, unsig
 static inline void f103_receive_guide(f103_flight *f, int16_t pitch, int16_t yaw, uint32_t now)
 {
     if (!f->launched) return;
+    f->neutral_requested = 0;
     f->w10[0] = pitch;
     f->w10[1] = yaw;
     f->guide_us = now;
     f->have_guide = 1;
+}
+
+/* 调用者在临界区内交付完整包。异常长度不能续期。 */
+static inline void f103_guide_packet(f103_flight *f, const dart_packet *p, uint32_t now)
+{
+    if (!f->launched) return;
+    if (p->type == DART_GUIDE_NEUTRAL && p->length == 0) {
+        f103_receive_guide(f, 0, 0, now);
+        f->neutral_requested = 1;
+    } else if (p->type == DART_GUIDE && p->length == 4) {
+        int16_t pitch = (int16_t)(p->data[0] | (uint16_t)p->data[1] << 8);
+        int16_t yaw = (int16_t)(p->data[2] | (uint16_t)p->data[3] << 8);
+        f103_receive_guide(f, pitch, yaw, now);
+    }
 }
 
 static inline void f103_neutral(f103_flight *f)
@@ -83,8 +98,12 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
     }
 #if F103_GUIDE_ENABLE
     if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) >= F103_GUIDE_TIMEOUT_US)
-        f->have_guide = 0;
+        f->have_guide = f->neutral_requested = 0;
     if (led == DART_LED_RECORDING && f->have_guide) {
+        if (f->neutral_requested) {
+            f103_neutral(f);
+            return;
+        }
         int32_t ep = (f->w10[0] - f103_gyro_raw_to_dps10(s->gyro[1])) * F103_GUIDE_SIGN_PITCH;
         int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
         if (!f->guiding) memset(f->offset, 0, sizeof(f->offset));

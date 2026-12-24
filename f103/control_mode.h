@@ -13,7 +13,7 @@ typedef enum { F103_MODE_NORMAL = 0, F103_MODE_DEBUG = 1 } f103_mode;
 #define F103_FIRMWARE_VERSION "2.1.0-debug"
 #elif DART_F103_DEBUG_MODE == 0
 #define F103_BOOT_MODE F103_MODE_NORMAL
-#define F103_FIRMWARE_VERSION "2.1.0-normal"
+#define F103_FIRMWARE_VERSION "2.2.0-normal"
 #else
 #error "DART_F103_DEBUG_MODE must be 0 or 1"
 #endif

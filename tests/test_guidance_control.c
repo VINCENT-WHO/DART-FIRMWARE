@@ -80,7 +80,7 @@ static void test_guidance_kf_and_range(void)
         assert(guide_step(&g) == 1);
         g.since_trigger_us += 25000u;
     }
-    assert(g.w10[0] == 0 && g.w10[1] == 0);
+    assert(g.neutral && g.w10[0] == 0 && g.w10[1] == 0);
 }
 
 static void test_f103_control_math(void)

@@ -13,7 +13,7 @@
 #include "camera_test.h"
 #include "green_detector.h"
 #include "green_filter.h"
-#include "guidance.h"
+#include "guide_wire.h"
 #include "vision_los.h"
 #include "jpeg_enc.h"
 #include "jpeg_hw.h"
@@ -26,7 +26,7 @@
 #include <string.h>
 #include <stdarg.h>
 
-#define DART_RECORDING_VERSION "2.4.2-green-ekf"
+#define DART_RECORDING_VERSION "2.5.0-green-ekf"
 
 extern int board_clock_start(void);
 extern int board_storage_start(void);
@@ -329,14 +329,7 @@ static void guide_tick(const dart_detection *det, uint32_t frame_us)
     guide_time_primed = 1;
     int32_t since = (int32_t)(frame_us - start_us);
     guide.since_trigger_us = since > 0 ? (uint32_t)since : 0u;
-    if (guide_step(&guide)) {
-        uint8_t payload[4];
-        payload[0] = (uint8_t)(guide.w10[0] & 0xFF);
-        payload[1] = (uint8_t)((guide.w10[0] >> 8) & 0xFF);
-        payload[2] = (uint8_t)(guide.w10[1] & 0xFF);
-        payload[3] = (uint8_t)((guide.w10[1] >> 8) & 0xFF);
-        wire_send(DART_GUIDE, payload, 4);
-    }
+    if (guide_step(&guide)) guide_send(&guide, wire_send);
 }
 
 /* 板内管线：检测 -> EKF估计/RAM明细 -> 原始检测标注 -> JPEG -> AVI/DETECT。

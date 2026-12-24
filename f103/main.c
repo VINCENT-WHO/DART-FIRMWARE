@@ -175,13 +175,11 @@ static void process_link(void){
             }
         }else if(p.type==DART_SYNC&&p.length==4){uint8_t reply[8];memcpy(reply,p.data,4);dart_put32(reply+4,micros());packet(DART_SYNC,reply,8);}
 #if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
-        else if(p.type==DART_GUIDE&&p.length==4){
-            /* 角速度指令：int16 wy10、int16 wz10（0.1°/s）。收到即接管，100ms 无新包退出。 */
-            int16_t w[2];memcpy(w,p.data,4);
+        else if(p.type==DART_GUIDE || p.type==DART_GUIDE_NEUTRAL){
             uint32_t now_us=micros();
             uint32_t irq=__get_PRIMASK();__disable_irq();
             if (led_state == DART_LED_RECORDING)
-                f103_receive_guide(&flight, w[0], w[1], now_us);
+                f103_guide_packet(&flight, &p, now_us);
             __set_PRIMASK(irq);
         }
 #endif
