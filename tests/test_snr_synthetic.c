@@ -36,7 +36,24 @@ int main(void)
     dart_detection d;
     int fail = 0;
 
-    /* 1) 3x3 亮点，面积 9 < 20，峰值信噪比高 -> 应检出 */
+    /* 2x2 绿点，峰值 G=142。均值 100.5 时，标准差为 0.5，不能截断成均值 100 后再平方。 */
+    const int levels[][3] = {{100,100,1},{101,101,1},{100,101,1},{90,111,0},
+                             {117,117,1},{117,118,0}};
+    for (unsigned j = 0; j < sizeof(levels)/sizeof(levels[0]); ++j) {
+        fill(levels[j][0], 128, 128);
+        for (int i = 2; i < FRAME; i += 4) buf[i] = (uint8_t)levels[j][1];
+        dot(100, 100, 0, 112, 100, 100);
+        dot(100, 101, 0, 112, 100, 100);
+        det_reset_tracking();
+        if (green_detect(buf, &d) || d.found != levels[j][2] ||
+            (d.found && d.area_q8 != 4*256)) {
+            fprintf(stderr, "SNR regression: background %d/%d found=%d\n",
+                    levels[j][0], levels[j][1], d.found);
+            fail = 1;
+        }
+    }
+
+    /* 1) 小亮点，峰值信噪比高，应检出 */
     fill(20, 128, 128);
     dot(100, 100, 1, 200, 100, 70);
     det_reset_tracking();
@@ -59,7 +76,7 @@ int main(void)
     printf("case3 large blob: found=%d area=%d\n", d.found, d.area_q8 >> 8);
     if (!d.found || (d.area_q8 >> 8) < 100) fail = 1;
 
-    /* 4) 白芯+绿边：3x3 饱和白芯，外圈 1 像素绿色 -> 并入后面积约 25，应检出 */
+    /* 4) 白芯+绿边：默认关闭白芯并入，检查绿色边缘仍被检出。 */
     fill(20, 128, 128);
     dot(200, 100, 1, 255, 128, 128);   /* 白芯 3x3 */
     {

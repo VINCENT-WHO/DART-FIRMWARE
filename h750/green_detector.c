@@ -270,12 +270,13 @@ static int snr_accept(const uint8_t *frame, int bx, int by, int bw, int bh)
         sum += g; sum2 += (int64_t)g * g; n++;
     }
     if (!n || !peak) return 0;
-    int bg = (int)(sum / n);
-    int64_t var = sum2 / n - (int64_t)bg * bg;
-    int sigma = var > 0 ? (int)(sqrtf((float)var) + 0.5f) : 0;
-    if (sigma < DART_DET_SNR_SIGMA_FLOOR) sigma = DART_DET_SNR_SIGMA_FLOOR;
-    int contrast = peak - bg;
-    return contrast >= DART_DET_SNR_DELTA && contrast >= DART_DET_SNR_K * sigma;
+    /* 保留分母 n，避免先取整均值把背景的亮度误差放大为噪声。
+     * 两边都非负才能平方。即使按全图 76800 个 8 位样本和 K<=12 也不溢出 int64。 */
+    int64_t contrast_n = (int64_t)peak * n - sum;
+    if (contrast_n < (int64_t)DART_DET_SNR_DELTA * n ||
+        contrast_n < (int64_t)DART_DET_SNR_K * DART_DET_SNR_SIGMA_FLOOR * n) return 0;
+    int64_t variance_n2 = sum2 * n - sum * sum;
+    return contrast_n * contrast_n >= variance_n2 * DART_DET_SNR_K * DART_DET_SNR_K;
 }
 /* 中值前的峰值判据：在原始掩膜上找面积 SMALL_AREA_MIN~AREA_MIN-1 的连通域，
  * 峰值相对环带背景足够突出时作为兜底候选。只在中值流程未检出时调用，

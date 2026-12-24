@@ -76,6 +76,7 @@ def run_module_test(name, *sources):
     subprocess.run([str(binary)], check=True)
 
 run_module_test('test_guidance_kf')
+run_module_test('test_snr_synthetic', 'h750/green_detector.c')
 for n in range(81):
     payload=bytes((i*31)%256 for i in range(n));assert decode(encode(19,n,payload))==(19,n,payload)
 assert signed_delta(50,0xfffffff0)==66
