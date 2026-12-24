@@ -19,7 +19,7 @@ def build(target,tc):
     out=ROOT/'build'/target;out.mkdir(parents=True,exist_ok=True)
     common=[ROOT/'common/protocol.c']
     if target=='f103':
-        sources=[ROOT/'f103/main.c',*common,V/'cmsis-device-f1/Source/Templates/system_stm32f1xx.c',V/'cmsis-device-f1/Source/Templates/gcc/startup_stm32f103xb.s']
+        sources=[ROOT/'f103/main.c',ROOT/'common/auto_record.c',*common,V/'cmsis-device-f1/Source/Templates/system_stm32f1xx.c',V/'cmsis-device-f1/Source/Templates/gcc/startup_stm32f103xb.s']
         includes=[ROOT/'common',V/'cmsis-device-f1/Include',V/'CMSIS_5/Core/Include']
         flags=['-mcpu=cortex-m3','-mthumb','-mfloat-abi=soft','-DSTM32F103xB','-DHSE_VALUE=12000000U']
     else:

@@ -39,3 +39,11 @@
 - 原因　手动和自动录像共用 RECORDING，手动开始录像后同样会到达接管延时。
 - 解决办法　下发前同时检查本次是自动模式、已触发且处于录制中。手动录像继续执行识别和记录。
 - 验证　tests/test_guidance_control.c 验证手动、触发前、录制结束及上次自动触发标志残留的组合。
+
+## 06　两板发射触发不同步
+
+- 解决日期　2026-12-24
+- 位置　common/auto_record.h、common/protocol.h、f103/flight_control.h 的 f103_launch_step、h750/main.c 的 drain_imu、tools/param_schema.py
+- 原因　F103 按 20 个样本计数，H750 按经过 20 ms 判定。独立判定还会受到丢包及配置分离的影响。
+- 解决办法　正常模式由 F103 在自动就绪后用统一的时间、阈值和采样有效性判据确认触发。利用现有 IMU 标志位持续传递结果，调试和旧版保留 H750 本地记录判定。调参工具将持续时间变更关联两板。
+- 验证　tests/test_flight_control.c 检查 19/20 ms、断档、回绕、就绪前、丢失触发包与调试模式。tests/test_param_tuner.py 检查调参联动。

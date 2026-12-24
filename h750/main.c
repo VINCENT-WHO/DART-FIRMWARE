@@ -266,7 +266,7 @@ static void drain_imu(void)
         } else if (state == PREPARING || state == ARMED) {
             pre_trigger[pre_head] = entry; pre_head = (pre_head + 1) % DART_AUTO_PRE_SAMPLES;
             if (pre_count < DART_AUTO_PRE_SAMPLES) pre_count++;
-            if (state == ARMED && dart_trigger_update(&trigger, &entry.imu)) begin_recording(&entry);
+            if (state == ARMED && dart_record_trigger(&trigger, &entry.imu)) begin_recording(&entry);
         }
     }
 }

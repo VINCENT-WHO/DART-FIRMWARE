@@ -8,7 +8,7 @@ set(CMAKE_C_FLAGS_DEBUG "-Og -g3")
 
 set(V "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
 set(H "${CMAKE_CURRENT_SOURCE_DIR}/h750")
-add_executable(dart_f103 f103/main.c common/protocol.c
+add_executable(dart_f103 f103/main.c common/protocol.c common/auto_record.c
     ${V}/cmsis-device-f1/Source/Templates/system_stm32f1xx.c
     ${V}/cmsis-device-f1/Source/Templates/gcc/startup_stm32f103xb.s)
 target_include_directories(dart_f103 PRIVATE common ${V}/cmsis-device-f1/Include ${V}/CMSIS_5/Core/Include)

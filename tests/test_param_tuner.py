@@ -58,7 +58,9 @@ class ParamSchemaTests(unittest.TestCase):
             guide_h = (tmp / "h750/guidance.h").read_text(encoding="utf-8")
             self.assertIn('#define DART_AUTO_THRESHOLD_MG 4500u', auto_h)
             self.assertIn('#define DART_AUTO_THRESHOLD_TEXT "4.500g(X)"', auto_h)
-            self.assertIn('#define F103_TRIGGER_AXIS_LSB 6144', ctrl_h)
+            self.assertNotIn('F103_TRIGGER_AXIS_LSB', ctrl_h)
+            affected, _, _ = ps.write_header_updates({'DART_AUTO_HOLD_US': 25}, root=tmp)
+            self.assertEqual(affected, ['f103', 'h750'])
             self.assertIn('#define F103_GUIDE_KW_YAW_Q4 288', ctrl_h)
             self.assertIn('#define GUIDE_LOS_R         2.5e-4f', guide_h)
             # Original inline comments remain intact

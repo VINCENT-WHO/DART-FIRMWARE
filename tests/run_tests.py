@@ -75,6 +75,7 @@ def run_module_test(name, *sources):
                     '-o', str(binary), '-lm'], check=True)
     subprocess.run([str(binary)], check=True)
 
+run_module_test('test_flight_control', 'common/auto_record.c')
 run_module_test('camera_slot_sim')
 run_module_test('test_guidance_kf')
 run_module_test('test_snr_synthetic', 'h750/green_detector.c')

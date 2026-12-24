@@ -25,8 +25,6 @@ enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
 #define F103_NEUTRAL_US_2 1445u    /* CH2 / PA1 实测中立点（2026-12-19 微调） */
 #define F103_NEUTRAL_US_3 1500u    /* CH3 / PA2 实测中立点 */
 #define F103_NEUTRAL_US_4 1511u    /* CH4 / PA3 实测中立点 */
-/* 触发判据：X 轴加速度绝对值 >3g，连续 20ms。±24g 量程 32768 LSB -> 3g = 4096。 */
-#define F103_TRIGGER_AXIS_LSB 4096
 static const uint32_t f103_neutral_us[4] = {
     F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
 };

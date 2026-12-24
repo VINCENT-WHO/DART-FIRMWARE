@@ -331,14 +331,14 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [0.1, 0.5, 1.0],
         "decimals": 2,
         "default": 3.0,
-        "desc": "机体长轴（X 轴）加速度绝对值连续超过该阈值时判定发射，触发录屏与滚转/导引计时。修改后自动联动同步 F103 触发阈值与 INFO 文案。",
+        "desc": "机体长轴（X 轴）加速度绝对值连续超过该阈值时判定发射，触发录屏与滚转/导引计时。两板共用触发头文件，修改后同步 INFO 文案。",
         "effect": "调大 → 更不易因手持晃动误触发；调小 → 轻推/低初速发射也能可靠触发。",
     },
     {
         "id": "DART_AUTO_HOLD_US",
         "file": "common/auto_record.h",
         "macro": "DART_AUTO_HOLD_US",
-        "chips": ["h750"],
+        "chips": ["h750", "f103"],
         "category": "vision",
         "group": "trigger",
         "label": "触发持续确认时长",
@@ -1134,12 +1134,6 @@ def compute_header_updates(
             updated_files["common/auto_record.h"] = _replace_macro(
                 load_file("common/auto_record.h"), "DART_AUTO_THRESHOLD_TEXT", text_token
             )
-            # Sync F103_TRIGGER_AXIS_LSB in f103/control_mode.h (±24g -> 32768 LSB)
-            lsb = int(round(mg * 32768.0 / 24000.0))
-            updated_files["f103/control_mode.h"] = _replace_macro(
-                load_file("f103/control_mode.h"), "F103_TRIGGER_AXIS_LSB", str(lsb)
-            )
-            affected_chips.update(["f103", "h750"])
 
     diffs: List[Dict[str, Any]] = []
     final_files: Dict[str, str] = {}

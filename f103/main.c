@@ -2,7 +2,7 @@
 #include "stm32f1xx.h"
 #include "protocol.h"
 #include "timebase.h"
-#include "control_mode.h"
+#include "flight_control.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -20,6 +20,9 @@ static volatile uint8_t last_rx[32];
 static volatile unsigned sampling;
 static unsigned accel_ok,gyro_ok,accel_id,gyro_id,pwm_on;
 static f103_control control;
+#if !DART_F103_DEBUG_MODE
+static f103_flight flight;
+#endif
 #if F103_ROLL_ENABLE && !DART_F103_DEBUG_MODE
 /* 滚转速率闭环（PD）：u = kp·ωx + kd·dωx/dt，四路同向偏置。
  * D 项用低通差分估计角加速度：慢低通与快低通之差除以时间常数，
@@ -28,7 +31,6 @@ static int32_t roll_kp_q4=F103_ROLL_KP_Q4, roll_kd_q8=F103_ROLL_KD_Q8,
                roll_ki_q8=F103_ROLL_KI_Q8,
                roll_limit=F103_ROLL_LIMIT_US, roll_sign=F103_ROLL_SIGN;
 static f103_roll_state roll_state;
-static volatile unsigned roll_armed, roll_above, roll_since_arm;
 #endif
 #if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
 /* 导引（追踪法）内环：H750 每帧（约 40 Hz）下发一次俯仰/偏航角速度指令（0.1°/s），
@@ -136,20 +138,18 @@ void TIM3_IRQHandler(void){
     if(before!=spi_errors){s.flags=IMU_SPI_ERROR;}
     /* 手动调试只采集 IMU；任何自动控制都不能覆盖串口设定的 PWM。 */
 #if !DART_F103_DEBUG_MODE
+    /* 先判定采集是否已经超时，再将同一触发结果交给两板。 */
+    if ((uint32_t)(micros()-start)>800u) s.flags |= IMU_SCHEDULE_LATE;
+    f103_launch_step(&flight, led_state == 2u, &s);
     /* 导引优先（编译开关 F103_GUIDE_ENABLE）：收到 H750 的角速度指令就接管；
      * F103_ROLL_ENABLE 决定是否保留滚转环作为兜底/前段控制。 */
 #if F103_GUIDE_ENABLE
-    unsigned guide_now = guide_on && (uint32_t)(micros() - guide_us) < F103_GUIDE_TIMEOUT_US;
+    unsigned guide_now = flight.launched && guide_on && (uint32_t)(micros() - guide_us) < F103_GUIDE_TIMEOUT_US;
 #else
     unsigned guide_now = 0;
 #endif
     /* H750 报 DONE（LED 5）= 录制与保存都已结束：四路回中立，导引和滚转都停。 */
     unsigned done_now = (led_state == 5u);
-#if F103_ROLL_ENABLE
-    /* 触发后的毫秒计数放在分支之外累加，保证积分投入时刻（200 ms）的判定
-     * 与导引是否已接管无关。 */
-    if(roll_armed && roll_since_arm<100000u) roll_since_arm++;
-#endif
 #if F103_GUIDE_ENABLE
     if(guide_now && !done_now && gyro_ok && pwm_on){
         /* 导引内环（1 kHz，力矩分配版）：
@@ -180,31 +180,18 @@ void TIM3_IRQHandler(void){
      * CCR 带预装载，下个 PWM 周期生效。F103_ROLL_ENABLE=0 时整段编译掉。 */
     unsigned roll_drove_pwm=0;
 #if F103_ROLL_ENABLE
-    if(!guide_now && !done_now && gyro_ok && pwm_on){
-        int32_t wx10=f103_gyro_raw_to_dps10(s.gyro[0]); /* ±2000°/s，0.1°/s 单位 */
-        if(!roll_armed){
-            /* 触发判据与记录程序一致：X 轴（机体长轴）加速度绝对值 >3g，连续 20ms。
-             * ±24g 量程对应 32768 LSB，3g = 4096 LSB。 */
-            if(accel_ok){
-                int32_t ax=s.accel[0];
-                if(ax<0)ax=-ax;
-                if(ax>F103_TRIGGER_AXIS_LSB){ if(roll_above<1000u)roll_above++; } else roll_above=0;
-                if(roll_above>=20u){
-                    roll_armed=1;roll_since_arm=0;
-                    memset(&roll_state,0,sizeof(roll_state));
-                }
-            }
-        }else{
-            int32_t u=f103_roll_step(&roll_state,wx10,roll_since_arm,
-                                     roll_kp_q4,roll_kd_q8,roll_ki_q8,roll_limit,roll_sign);
-            volatile uint32_t *cc=&TIM2->CCR1;
-            for(unsigned i=0;i<4;i++){
-                int32_t v=(int32_t)control.pulses[i]+u;
-                if(v<1000)v=1000; else if(v>2000)v=2000;
-                cc[i]=(uint32_t)v;
-            }
-            roll_drove_pwm=1;
+    if(flight.launched && !guide_now && !done_now && gyro_ok && pwm_on){
+        int32_t wx10=f103_gyro_raw_to_dps10(s.gyro[0]);
+        uint32_t roll_since_arm = (s.time_us - flight.launch_us) / 1000u;
+        int32_t u=f103_roll_step(&roll_state,wx10,roll_since_arm,
+                                 roll_kp_q4,roll_kd_q8,roll_ki_q8,roll_limit,roll_sign);
+        volatile uint32_t *cc=&TIM2->CCR1;
+        for(unsigned i=0;i<4;i++){
+            int32_t v=(int32_t)control.pulses[i]+u;
+            if(v<1000)v=1000; else if(v>2000)v=2000;
+            cc[i]=(uint32_t)v;
         }
+        roll_drove_pwm=1;
     }
 #endif
 #if F103_GUIDE_ENABLE
