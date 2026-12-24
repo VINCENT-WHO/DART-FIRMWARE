@@ -169,9 +169,9 @@ void USART3_IRQHandler(void)
         if (next == imu_tail) { imu_overflows++; return; }
         last_imu_rx = board_micros(); imu_queue[imu_head].rx_us = last_imu_rx;
         memcpy(&imu_queue[imu_head].imu, p.data, sizeof(dart_imu)); __DMB(); imu_head = next;
-        /* 导引用：最近一帧的角速度/加速度（中断里只做拷贝，不计算）。 */
-        {
-            dart_imu sample; memcpy(&sample, p.data, sizeof(sample));
+        /* 日志保留坏样本，导引快照只更新有效读数。 */
+        dart_imu sample; memcpy(&sample, p.data, sizeof(sample));
+        if (dart_imu_control_valid(&sample)) {
             for (unsigned k = 0; k < 3; k++) { latest_gyro[k] = sample.gyro[k]; latest_accel[k] = sample.accel[k]; }
         }
     } else if (p.type == DART_SYNC && p.length == 8) {

@@ -44,8 +44,45 @@ static void test_trigger(void)
         assert(dart_record_trigger(&fallback,&s)==(i==20));
     }
 }
+
+static void check_neutral(const f103_flight *f)
+{
+    for (unsigned j=0; j<4; ++j) assert(f->offset[j]==0);
+    assert(!f->guiding && !f->roll.integ && !f->roll.lp_q);
+}
+
+static void test_bad_imu(void)
+{
+    f103_flight f = {0};
+    for (unsigned i=0; i<=44; ++i) {
+        dart_imu s = sample(i*1000, 5000);
+        if (i==17 || i>=35) s.flags |= IMU_SPI_ERROR;
+        f103_flight_step(&f, 2, &s);
+        assert(!f.launched);
+        check_neutral(&f);
+    }
+    const unsigned bad[] = {IMU_SPI_ERROR, IMU_ACCEL_VALID, IMU_GYRO_VALID,
+                            IMU_SCHEDULE_LATE | IMU_ACCEL_VALID | IMU_GYRO_VALID};
+    f.launched = 1;
+    for (unsigned i=0; i<sizeof(bad)/sizeof(bad[0]); ++i) {
+        for (unsigned guide=0; guide<=1; ++guide) {
+            dart_imu s = sample(900000,0);
+            s.gyro[0]=s.gyro[1]=1639;
+            f.have_guide=0;
+            if (guide) f103_receive_guide(&f,0,0,s.time_us);
+            f103_flight_step(&f,3,&s);
+            assert(f.offset[0]!=0 && f.guiding==guide);
+            s.flags=bad[i];
+            s.time_us+=1000;
+            f103_flight_step(&f,3,&s);
+            check_neutral(&f);
+            assert(f.launched);
+        }
+    }
+}
 int main(void)
 {
+    test_bad_imu();
     test_trigger();
     puts("PASS: F103 launch and H750 recording agree, dropout/wrap/debug fallback");
     return 0;

@@ -18,6 +18,12 @@ _Static_assert(sizeof(dart_imu)==32, "IMU format must stay 32 bytes");
 enum { IMU_GYRO_VALID=1, IMU_ACCEL_VALID=2, IMU_ACCEL_FRESH=4, IMU_GYRO_FRESH=8,
        IMU_SPI_ERROR=16, IMU_SCHEDULE_LATE=32,
        IMU_TRIGGER_SOURCE=64, IMU_TRIGGERED=128 };
+static inline int dart_imu_control_valid(const dart_imu *s)
+{
+    const unsigned required = IMU_GYRO_VALID | IMU_ACCEL_VALID;
+    return (s->flags & required) == required &&
+           !(s->flags & (IMU_SPI_ERROR | IMU_SCHEDULE_LATE));
+}
 uint16_t dart_crc16(const void *data,size_t length);
 size_t dart_encode(uint8_t type,uint32_t seq,const void *data,size_t length,uint8_t out[DART_WIRE_MAX]);
 int dart_parse(dart_parser *parser,uint8_t byte,dart_packet *out);

@@ -23,24 +23,6 @@ static f103_control control;
 #if !DART_F103_DEBUG_MODE
 static f103_flight flight;
 #endif
-#if F103_ROLL_ENABLE && !DART_F103_DEBUG_MODE
-/* 滚转速率闭环（PD）：u = kp·ωx + kd·dωx/dt，四路同向偏置。
- * D 项用低通差分估计角加速度：慢低通与快低通之差除以时间常数，
- * 再做一次平滑。触发前四路保持中立。 */
-static int32_t roll_kp_q4=F103_ROLL_KP_Q4, roll_kd_q8=F103_ROLL_KD_Q8,
-               roll_ki_q8=F103_ROLL_KI_Q8,
-               roll_limit=F103_ROLL_LIMIT_US, roll_sign=F103_ROLL_SIGN;
-static f103_roll_state roll_state;
-#endif
-#if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
-/* 导引（追踪法）内环：H750 每帧（约 40 Hz）下发一次俯仰/偏航角速度指令（0.1°/s），
- * 内环在这里用陀螺以 1kHz 闭环，再经 B⁺ 力矩分配成四路偏置。 */
-static volatile int16_t guide_w[2];
-static volatile uint32_t guide_us;
-static volatile unsigned guide_on;
-static int32_t guide_out[4];
-static unsigned guide_prev_active;
-#endif
 static volatile uint32_t led_state,led_received;
 static dart_parser parser;
 static volatile uint32_t msg_seq;
@@ -140,74 +122,14 @@ void TIM3_IRQHandler(void){
 #if !DART_F103_DEBUG_MODE
     /* 先判定采集是否已经超时，再将同一触发结果交给两板。 */
     if ((uint32_t)(micros()-start)>800u) s.flags |= IMU_SCHEDULE_LATE;
-    f103_launch_step(&flight, led_state == 2u, &s);
-    /* 导引优先（编译开关 F103_GUIDE_ENABLE）：收到 H750 的角速度指令就接管；
-     * F103_ROLL_ENABLE 决定是否保留滚转环作为兜底/前段控制。 */
-#if F103_GUIDE_ENABLE
-    unsigned guide_now = flight.launched && guide_on && (uint32_t)(micros() - guide_us) < F103_GUIDE_TIMEOUT_US;
-#else
-    unsigned guide_now = 0;
-#endif
-    /* H750 报 DONE（LED 5）= 录制与保存都已结束：四路回中立，导引和滚转都停。 */
-    unsigned done_now = (led_state == 5u);
-#if F103_GUIDE_ENABLE
-    if(guide_now && !done_now && gyro_ok && pwm_on){
-        /* 导引内环（1 kHz，力矩分配版）：
-         *   α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
-         * 陀螺原始值按 ±2000 °/s 换算到 0.1 °/s；B⁺ 表见 control_mode.h。 */
-        int32_t wy10=f103_gyro_raw_to_dps10(s.gyro[1]);
-        int32_t wz10=f103_gyro_raw_to_dps10(s.gyro[2]);
-        int32_t ep=((int32_t)guide_w[0]-wy10)*F103_GUIDE_SIGN_PITCH;
-        int32_t ey=((int32_t)guide_w[1]-wz10)*F103_GUIDE_SIGN_YAW;
-        if(!guide_prev_active){ for(unsigned i=0;i<4;i++) guide_out[i]=0; }
-        f103_guide_alloc_step(ep,ey,F103_GUIDE_V10,
-                              F103_GUIDE_KW_PITCH_Q4,F103_GUIDE_KW_YAW_Q4,
-                              F103_GUIDE_MAX_US,F103_GUIDE_SLEW_US,guide_out);
-        volatile uint32_t *cc=&TIM2->CCR1;
-        for(unsigned i=0;i<4;i++){
-            int32_t p=(int32_t)control.pulses[i]+guide_out[i];
-            if(p<1000)p=1000; else if(p>2000)p=2000;
-            cc[i]=(uint32_t)p;
+    f103_flight_step(&flight, led_state, &s);
+    if (pwm_on) {
+        volatile uint32_t *cc = &TIM2->CCR1;
+        for (unsigned i=0; i<4; ++i) {
+            int32_t pulse = (int32_t)control.pulses[i] + flight.offset[i];
+            cc[i] = (uint32_t)(pulse < 1000 ? 1000 : pulse > 2000 ? 2000 : pulse);
         }
     }
-#endif
-    /* DONE 之后：四路锁中立，不再进入任何控制。 */
-    if(done_now && pwm_on){
-        volatile uint32_t *cc=&TIM2->CCR1;
-        for(unsigned i=0;i<4;i++) cc[i]=control.pulses[i];
-    }
-    /* 滚转速率闭环（PD+I）：u = kp·ωx + kd·dωx/dt + ki·∫ωx dt，四路同向偏置；触发前保持中立。
-     * CCR 带预装载，下个 PWM 周期生效。F103_ROLL_ENABLE=0 时整段编译掉。 */
-    unsigned roll_drove_pwm=0;
-#if F103_ROLL_ENABLE
-    if(flight.launched && !guide_now && !done_now && gyro_ok && pwm_on){
-        int32_t wx10=f103_gyro_raw_to_dps10(s.gyro[0]);
-        uint32_t roll_since_arm = (s.time_us - flight.launch_us) / 1000u;
-        int32_t u=f103_roll_step(&roll_state,wx10,roll_since_arm,
-                                 roll_kp_q4,roll_kd_q8,roll_ki_q8,roll_limit,roll_sign);
-        volatile uint32_t *cc=&TIM2->CCR1;
-        for(unsigned i=0;i<4;i++){
-            int32_t v=(int32_t)control.pulses[i]+u;
-            if(v<1000)v=1000; else if(v>2000)v=2000;
-            cc[i]=(uint32_t)v;
-        }
-        roll_drove_pwm=1;
-    }
-#endif
-#if F103_GUIDE_ENABLE
-    /* 导引退出（超时或陀螺失效）且滚转未接管时，立即清零偏置并将舵面回中。 */
-    unsigned guide_active_now = guide_now && !done_now && gyro_ok && pwm_on;
-    if(guide_prev_active && !guide_active_now){
-        for(unsigned i=0;i<4;i++) guide_out[i]=0;
-        if(!roll_drove_pwm && pwm_on){
-            volatile uint32_t *cc=&TIM2->CCR1;
-            for(unsigned i=0;i<4;i++) cc[i]=control.pulses[i];
-        }
-    }
-    guide_prev_active=guide_active_now;
-#else
-    (void)roll_drove_pwm;
-#endif
 #endif /* !DART_F103_DEBUG_MODE */
     if((uint32_t)(micros()-start)>800){s.flags|=IMU_SCHEDULE_LATE;missed_ticks++;}
     packet(DART_IMU,&s,sizeof(s));
@@ -248,8 +170,7 @@ static void process_link(void){
             int16_t w[2];memcpy(w,p.data,4);
             uint32_t now_us=micros();
             uint32_t irq=__get_PRIMASK();__disable_irq();
-            guide_w[0]=w[0];guide_w[1]=w[1];
-            guide_us=now_us;guide_on=1;
+            f103_receive_guide(&flight, w[0], w[1], now_us);
             __set_PRIMASK(irq);
         }
 #endif
@@ -266,13 +187,13 @@ static void status(void){
         (unsigned long)control.pulses[1],(unsigned long)control.pulses[2],(unsigned long)control.pulses[3],
         control.mode==F103_MODE_DEBUG?3000u:0u);
 #if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
-    uint32_t now_us=micros(), irq=__get_PRIMASK();
+    uint32_t irq=__get_PRIMASK();
     __disable_irq();
-    unsigned g_on=guide_on; uint32_t g_us=guide_us;
-    int16_t g_w0=guide_w[0], g_w1=guide_w[1];
-    int32_t g_out[4]={guide_out[0],guide_out[1],guide_out[2],guide_out[3]};
+    unsigned guide_now_status = flight.guiding;
+    int16_t g_w0=flight.w10[0], g_w1=flight.w10[1];
+    int32_t g_out[4]={0};
+    if (guide_now_status) memcpy(g_out, flight.offset, sizeof(g_out));
     __set_PRIMASK(irq);
-    unsigned guide_now_status = g_on && (uint32_t)(now_us - g_us) < F103_GUIDE_TIMEOUT_US;
     report("GUIDE on=%u wy=%d wz=%d off=%ld,%ld,%ld,%ld\r\n",(unsigned)guide_now_status,
         (int)g_w0,(int)g_w1,(long)g_out[0],(long)g_out[1],(long)g_out[2],(long)g_out[3]);
 #endif

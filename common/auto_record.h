@@ -28,8 +28,7 @@ int dart_trigger_update(dart_trigger *state, const dart_imu *sample);
 static inline int dart_record_trigger(dart_trigger *fallback, const dart_imu *sample)
 {
     if (!(sample->flags & IMU_TRIGGER_SOURCE)) return dart_trigger_update(fallback, sample);
-    return (sample->flags & IMU_TRIGGERED) && (sample->flags & IMU_ACCEL_VALID) &&
-           !(sample->flags & (IMU_SPI_ERROR | IMU_SCHEDULE_LATE));
+    return (sample->flags & IMU_TRIGGERED) && dart_imu_control_valid(sample);
 }
 
 uint32_t dart_accel_norm_mg(const int16_t accel[3]);
