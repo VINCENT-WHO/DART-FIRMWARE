@@ -2,6 +2,7 @@
 /*
 !/.gitignore
 !/README.md
+!/CHANGELOG.md
 !/CMakeLists.txt
 !/CMakePresets.json
 !/requirements.txt

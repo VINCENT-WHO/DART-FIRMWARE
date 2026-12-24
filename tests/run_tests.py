@@ -67,6 +67,15 @@ subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
     str(ROOT/'tests/test_guidance_control.c'),str(ROOT/'h750/guidance.c'),
     '-o',str(guide_exe),'-lm'],check=True)
 subprocess.run([str(guide_exe)],check=True)
+def run_module_test(name, *sources):
+    binary = out / (name + ('.exe' if os.name == 'nt' else ''))
+    subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
+                    *['-I'+str(ROOT/p) for p in ('common','h750','f103')],
+                    str(ROOT/'tests'/(name+'.c')), *[str(ROOT/p) for p in sources],
+                    '-o', str(binary), '-lm'], check=True)
+    subprocess.run([str(binary)], check=True)
+
+run_module_test('test_guidance_kf')
 for n in range(81):
     payload=bytes((i*31)%256 for i in range(n));assert decode(encode(19,n,payload))==(19,n,payload)
 assert signed_delta(50,0xfffffff0)==66

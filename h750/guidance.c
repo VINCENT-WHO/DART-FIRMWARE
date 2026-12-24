@@ -30,9 +30,11 @@ static void kf2_update(kf2 *k, float meas, float r)
     float k0 = k->p00 / s, k1 = k->p01 / s;
     k->x0 += k0 * y;
     k->x1 += k1 * y;
-    k->p00 -= k0 * k->p00;
-    k->p01 -= k0 * k->p01;
+    /* H=[1,0]，三项都必须取预测协方差。用 R/S 避免 1-K0 的消减误差。 */
+    float scale = r / s;
     k->p11 -= k1 * k->p01;
+    k->p01 *= scale;
+    k->p00 *= scale;
 }
 
 /* 各通道的滤波器与内部状态 */
