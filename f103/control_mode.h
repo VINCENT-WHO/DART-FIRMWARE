@@ -28,24 +28,20 @@ enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
 static const uint32_t f103_neutral_us[4] = {
     F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
 };
-/* 滚转角速度闭环（PD + 弱积分）：
- *   u = kp·ωx + kd·(dωx/dt) + Ki·∫ωx dt，四路同向偏置。
- *   D 项用"低通差分"估计角加速度；积分只用来消常值偏置，所以取小值。
- *   单位：kp µs/(°/s)（Q4），kd µs/(°/s²)（Q8），Ki µs/度（Q8）。
- *   以下参数已按 ±2000°/s 陀螺量程对齐与 D 项 /2560 修正做等价换算，
- *   保持与原实飞调参（REC00182）一致的物理控制增益。 */
+/* 前段滚转：θ 为触发以来绕机体 X 轴的相对角，目标为 0°。
+ * u = Kθ·θ + Kω·ωx + Kα·dωx/dt，四路正偏置产生负滚转力矩。
+ * 角度 PD 的 D 项与速率环的 P 项共用 Kω，避免重复叠加阻尼。
+ * 角度由独立观测量给出，取代原来延时投入、饱和时冻结的速率积分。 */
 #define F103_ROLL_ENABLE 1        /* 1=前段滚转控制，导引接管后自动让位 */
-#define F103_ROLL_KP_Q4 24        /* 1.5 µs/(°/s)（原 96÷4，等效原物理增益） */
-#define F103_ROLL_KD_Q8 13        /* 0.051 µs/(°/s²)（原 5×10÷4，等效原物理增益） */
-#define F103_ROLL_KI_Q8 448       /* 1.75 µs/度（原 1792÷4，等效原物理增益） */
+#define F103_ROLL_ANGLE_KP_Q8 576 /* Kθ，单位 µs/°，Q8 */
+#define F103_ROLL_KP_Q4 7         /* Kω，单位 µs/(°/s)，Q4 */
+#define F103_ROLL_KD_Q8 3         /* Kα，单位 µs/(°/s²)，Q8 */
 #define F103_ROLL_LIMIT_US 225    /* 单路最大偏置 15° */
-#define F103_ROLL_INT_LIMIT 150000 /* 积分累积限 ±15°（0.1°/s·ms 单位，约 ±26 µs） */
-#define F103_ROLL_INT_DELAY_MS 200 /* 触发后 200ms 才投入积分 */
 #define F103_ROLL_SIGN 1
 #define F103_ROLL_LPF_SHIFT 3     /* 速率一阶低通，时间常数约 8 ms */
 #define F103_ROLL_DIFF_SHIFT 4    /* 微分用慢低通，时间常数 2^4 = 16 ms */
 #define F103_ROLL_ACC_SHIFT 2     /* 加速度再平滑，约 4 ms */
-#define F103_ROLL_ACC_LIMIT 10000 /* 加速度限幅 1000 °/s²（0.1 °/s² 单位，D 最多约 50µs） */
+#define F103_ROLL_ACC_LIMIT 10000 /* 加速度限幅 1000 °/s²（0.1 °/s² 单位） */
 /* 导引：H750 发来角速度指令后直接驱动舵面；超时自动回到滚转环。 */
 #define F103_GUIDE_ENABLE 1   /* 1=0.8s 后导引接管（追踪法） */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
@@ -63,9 +59,9 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_GUIDE_SIGN_YAW 1
 
 /* BMI088 陀螺仪配置为 0x0F=0x00（±2000 °/s），换算为 0.1 °/s 单位。 */
-static inline int32_t f103_gyro_raw_to_dps10(int16_t raw)
+static inline int32_t f103_gyro_raw_to_dps10(int32_t raw)
 {
-    return ((int32_t)raw * 20000) / 32768;
+    return (raw * 20000) / 32768;
 }
 
 /* 舵位（尾视）：ch1 左上、ch2 左下、ch3 右下、ch4 右上。
@@ -112,12 +108,12 @@ static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, uint32_t v10,
 
 typedef struct {
     int32_t lp_q, slow_q, acc_q; /* 高精度定点一阶低通累加器，消除有符号右移截断死区 */
-    int32_t lp, slow, acc, integ, offset;
+    int32_t lp, slow, acc, offset;
 } f103_roll_state;
 
-/* 滚转 PD+I 单步更新（1 kHz）：wx10 单位 0.1 °/s，返回四路同向 µs 偏置。 */
-static inline int32_t f103_roll_step(f103_roll_state *st, int32_t wx10, unsigned since_arm_ms,
-                                     int32_t kp_q4, int32_t kd_q8, int32_t ki_q8,
+/* 1 kHz：wx10 单位 0.1 °/s，angle_mdeg 单位 0.001°，输出四路同向 µs 偏置。 */
+static inline int32_t f103_roll_step(f103_roll_state *st, int32_t wx10, int32_t angle_mdeg,
+                                     int32_t kp_q4, int32_t kd_q8, int32_t angle_kp_q8,
                                      int32_t limit_us, int32_t sign)
 {
     st->lp_q += wx10 - (st->lp_q / (1 << F103_ROLL_LPF_SHIFT));
@@ -130,19 +126,10 @@ static inline int32_t f103_roll_step(f103_roll_state *st, int32_t wx10, unsigned
     st->acc = st->acc_q / (1 << F103_ROLL_ACC_SHIFT);
     if (st->acc > F103_ROLL_ACC_LIMIT) st->acc = F103_ROLL_ACC_LIMIT;
     else if (st->acc < -F103_ROLL_ACC_LIMIT) st->acc = -F103_ROLL_ACC_LIMIT;
-    int32_t up = (st->lp * kp_q4) / 160;        /* 比例项，µs（lp 为 0.1 °/s，kp 为 Q4） */
-    int32_t ud = (st->acc * kd_q8) / 2560;      /* 微分项，µs（acc 为 0.1 °/s²，kd 为 Q8） */
-    if (since_arm_ms > F103_ROLL_INT_DELAY_MS) {
-        int32_t sat = 0, pu = up + ud;
-        if (pu >= limit_us) sat = 1; else if (pu <= -limit_us) sat = -1;
-        if (!((sat > 0 && wx10 > 0) || (sat < 0 && wx10 < 0))) {
-            st->integ += wx10;
-            if (st->integ > F103_ROLL_INT_LIMIT) st->integ = F103_ROLL_INT_LIMIT;
-            else if (st->integ < -F103_ROLL_INT_LIMIT) st->integ = -F103_ROLL_INT_LIMIT;
-        }
-    }
-    int32_t ui = (st->integ * ki_q8) / 2560000; /* 积分项，µs */
-    int32_t u = (up + ud + ui) * sign;
+    /* 先在 1/2560 µs 单位合并三项，再对称取整，减少零点附近的死区。 */
+    int32_t sum = angle_mdeg * angle_kp_q8 / 100
+                + st->lp * kp_q4 * 16 + st->acc * kd_q8;
+    int32_t u = ((sum + (sum < 0 ? -1280 : 1280)) / 2560) * sign;
     if (u > limit_us) u = limit_us; else if (u < -limit_us) u = -limit_us;
     st->offset = u;
     return u;

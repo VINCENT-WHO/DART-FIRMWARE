@@ -25,7 +25,11 @@ class ParamSchemaTests(unittest.TestCase):
         self.assertAlmostEqual(vals["DART_CAMERA_GAIN_RAW"], 4.0, places=3)
         self.assertAlmostEqual(vals["GUIDE_LOS_Q_ACC"], 10.0, places=3)
         self.assertAlmostEqual(vals["GUIDE_LOS_R"], 1.0, places=3)
-        self.assertAlmostEqual(vals["F103_ROLL_KP_Q4"], 1.5, places=3)
+        self.assertEqual(vals["F103_ROLL_ANGLE_KP_Q8"], 2.25)
+        self.assertEqual(vals["F103_ROLL_KP_Q4"], 0.4375)
+        self.assertAlmostEqual(vals["F103_ROLL_KD_Q8"], 3/256, places=6)
+        self.assertNotIn("F103_ROLL_KI_Q8", vals)
+        self.assertNotIn("F103_ROLL_INT_DELAY_MS", vals)
         self.assertEqual(vals["F103_NEUTRAL_US_3"], 1500)
         self.assertNotIn("F103_GUIDE_TEST", vals)
         self.assertNotIn("GUIDE_AFTER_DONE", vals)
@@ -44,7 +48,9 @@ class ParamSchemaTests(unittest.TestCase):
                 "DART_AUTO_THRESHOLD_MG": 4.5,
                 "GUIDE_LOS_Q_ACC": 15.5,
                 "GUIDE_LOS_R": 2.5,
-                "F103_ROLL_KP_Q4": 2.0,
+                "F103_ROLL_ANGLE_KP_Q8": 2.125,
+                "F103_ROLL_KP_Q4": 0.375,
+                "F103_ROLL_KD_Q8": 2/256,
                 "F103_GUIDE_KW_YAW_Q4": 18.0,
             }
             affected, diffs, warnings = ps.write_header_updates(proposed, root=tmp)
@@ -62,9 +68,12 @@ class ParamSchemaTests(unittest.TestCase):
             affected, _, _ = ps.write_header_updates({'DART_AUTO_HOLD_US': 25}, root=tmp)
             self.assertEqual(affected, ['f103', 'h750'])
             self.assertIn('#define F103_GUIDE_KW_YAW_Q4 288', ctrl_h)
+            self.assertIn('#define F103_ROLL_ANGLE_KP_Q8 544', ctrl_h)
+            self.assertIn('#define F103_ROLL_KP_Q4 6', ctrl_h)
+            self.assertIn('#define F103_ROLL_KD_Q8 2', ctrl_h)
             self.assertIn('#define GUIDE_LOS_R         2.5e-4f', guide_h)
             # Original inline comments remain intact
-            self.assertIn("等效原物理增益", ctrl_h)
+            self.assertIn("Kθ，单位 µs/°，Q8", ctrl_h)
             self.assertIn("单位1/16倍", (tmp / "h750/camera_exposure.h").read_text(encoding="utf-8"))
 
             # Round-trip readback matches proposed values

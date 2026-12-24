@@ -14,7 +14,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
-from decode_log import CSV_FIELDS, decode_file
+from decode_log import CSV_FIELDS, ROLL, decode_file
 from validate_capture import main, validate
 from wire import encode
 
@@ -62,7 +62,7 @@ class OfflineToolsTests(unittest.TestCase):
     def test_reused_output_replaces_every_empty_table(self):
         self.write_log(frames=1)
         sync = self.packet(18, struct.pack('<III', 1000, 900, 1100), 20)
-        self.log.write_bytes(self.log.read_bytes()+sync)
+        self.log.write_bytes(self.log.read_bytes()+sync+self.roll_packet())
         decode_file(self.log, self.out)
         for name in CSV_FIELDS:
             self.assertTrue(self.read_csv(name)[1])
@@ -71,6 +71,39 @@ class OfflineToolsTests(unittest.TestCase):
         self.assertEqual(summary['imu_samples'], 0)
         for name, fields in CSV_FIELDS.items():
             self.assertEqual(self.read_csv(name), (list(fields), []))
+
+    def roll_packet(self, seq=0, edge=1500, status=2, mode=1, version=1):
+        payload=ROLL.pack(seq, 1000+seq*1000, edge, 0xfffffc18, -2500000, -120, 503, -8, -10,
+                          1369,1435,1490,1501,1379,1445,1500,1511,
+                          576,7,3,225,10000,1,mode,15,version,status)
+        return self.packet(20, payload)
+
+    def test_roll_clock_gap_and_unknown_latch(self):
+        self.write_log()
+        self.log.write_bytes(self.log.read_bytes()+self.roll_packet()+
+                             self.roll_packet(seq=40, edge=41500, status=1, mode=2))
+        result=decode_file(self.log,self.out)
+        self.assertEqual(result['roll_frames'],2)
+        self.assertEqual(result['roll_period_gaps'],1)
+        self.assertEqual(result['roll_uncertain_latches'],1)
+        self.assertEqual(result['roll_unmatched_imu'],1)
+        a,b=self.read_csv('roll.csv')[1]
+        self.assertEqual(a['time_from_launch_s'],'0.0025')
+        self.assertEqual(a['roll_deg'],'-2.5')
+        self.assertEqual(a['common_us'],'-10.0')
+        self.assertEqual(a['imu_match'],'True')
+        self.assertEqual(b['common_us'],'')
+        self.assertEqual(b['mode'],'guide')
+        self.assertEqual(b['period_gap'],'True')
+
+    def test_legacy_and_malformed_roll_logs(self):
+        self.write_log()
+        self.assertEqual(decode_file(self.log,self.out)['roll_frames'],0)
+        self.log.write_bytes(self.log.read_bytes()+self.roll_packet(version=2)+
+                             self.roll_packet(mode=99)+self.packet(20,b'short'))
+        result=decode_file(self.log,self.out)
+        self.assertEqual(result['crc_or_format_errors'],3)
+        self.assertEqual(result['roll_frames'],0)
 
     def test_validation_does_not_read_old_csv_rows(self):
         self.write_log(samples=2, frames=1)

@@ -1,0 +1,125 @@
+/* 直接运行 F103 采样控制路径。闭环部分是单轴模型，不代表实测舵效。 */
+#include "flight_control.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static dart_imu tick(f103_flight *f, uint32_t us, int16_t gx, int16_t ax, unsigned led)
+{
+    dart_imu s = {.time_us=us, .gyro={gx,0,0}, .accel={ax,0,1365},
+                  .flags=IMU_ACCEL_VALID | IMU_GYRO_VALID};
+    f103_flight_step(f, led, &s);
+    return s;
+}
+
+static void test_initial_reference(int sign)
+{
+    f103_flight f = {0};
+    const int bias = sign * 16;
+    uint32_t us = UINT32_MAX - 160000u;
+    /* 先静止，再走完整的 20 ms 触发。采样时钟在前段回绕。 */
+    for (unsigned i=0; i<128; ++i, us+=1000)
+        tick(&f, us, bias, 0, DART_LED_ARMED);
+    assert(f.roll_est.bias_raw == bias);
+    for (unsigned i=0; i<=20; ++i, us+=1000) {
+        dart_imu s = tick(&f, us, bias, 5000, DART_LED_ARMED);
+        assert(f.launched == (i==20) && !f.roll_est.angle_udeg);
+        assert(s.gyro[0] == bias && !f.offset[0]);
+    }
+    /* 250 °/s × 32 ms = 8°，随后角速度为零。原积分延时结束前必须已有回正力矩。 */
+    for (unsigned i=0; i<190; ++i, us+=1000)
+        tick(&f, us, bias + (i<32 ? sign*4096 : 0), 0, DART_LED_RECORDING);
+    assert(f.roll_est.angle_udeg == sign*8000000 && !f.roll.lp);
+    for (unsigned i=0; i<4; ++i) assert(f.offset[i] == sign*18);
+
+    /* 单帧错误立即回中，不能抹掉之前的 8°，也不能跨故障补积分。 */
+    dart_imu bad = {.time_us=us, .flags=IMU_SPI_ERROR, .gyro={32767,0,0}};
+    f103_flight_step(&f, DART_LED_RECORDING, &bad);
+    assert(!f.offset[0] && !f.roll_est.have_prev);
+    tick(&f, us+1000, bias+4096, 0, DART_LED_RECORDING);
+    assert(f.roll_est.angle_udeg == sign*8000000);
+    tick(&f, us+10000, bias, 0, DART_LED_RECORDING);
+    assert(f.roll_est.angle_udeg == sign*8000000);
+    f103_recorder_change(&f, DART_LED_RECORDING, DART_LED_DONE);
+    assert(!f.roll_est.angle_udeg && !f.roll_est.bias_raw && !f.roll_est.have_prev);
+}
+
+static void test_saturation_and_wrap(void)
+{
+    f103_flight f = {.launched=1};
+    tick(&f, 0, 16384, 0, DART_LED_RECORDING);
+    tick(&f, 1500, 16384, 0, DART_LED_RECORDING);
+    assert(f.roll_est.angle_udeg == 1500000); /* 1000 °/s，实际间隔 1.5 ms */
+    for (unsigned t=2; t<=200; ++t) {
+        tick(&f, t*1000, 16384, 0, DART_LED_RECORDING);
+        if (t==120) assert(f.offset[0]==F103_ROLL_LIMIT_US && f.roll_est.angle_udeg==120000000);
+    }
+    assert(f.roll_est.angle_udeg == -160000000);
+    for (unsigned t=201; t<=400; ++t)
+        tick(&f, t*1000, 0, 0, DART_LED_RECORDING);
+    assert(f.offset[0] == -F103_ROLL_LIMIT_US);
+}
+
+static void test_guide_reference(void)
+{
+    f103_flight f = {.launched=1};
+    tick(&f, 0, 0, 0, DART_LED_RECORDING);
+    f103_receive_guide(&f, 0, 0, 1000);
+    for (unsigned t=1; t<=200; ++t) {
+        if (t==81) {
+            dart_packet p = {.type=DART_GUIDE_NEUTRAL};
+            f103_guide_packet(&f, &p, t*1000);
+        }
+        tick(&f, t*1000, t<=96 ? 2048 : 0, 0, DART_LED_RECORDING);
+        if (t<181) assert(!f.offset[0]); /* 跟踪和显式回中时滚转均不能写舵 */
+        if (t==181) assert(f.offset[0] == F103_GUIDE_SLEW_US);
+    }
+    assert(!f.guiding && !f.roll_transition);
+    assert(f.roll_est.angle_udeg == 12000000 && f.offset[0] == 27);
+}
+
+/* 每 20 ms 锁存一次 PWM，叠加纯延迟。四片各 0.392 mN·m/°，15 µs/°，
+ * Ixx=1.844e-4 kg·m²。比较的是模型真实角与真实角速度，避免只验证估计量。 */
+static void test_closed_loop(double gain, unsigned settle_ms)
+{
+    double worst_angle=0, worst_rate=0;
+    for (int sign=-1; sign<=1; sign+=2)
+    for (unsigned delay=25; delay<=45; delay+=10)
+    for (unsigned phase=0; phase<20; ++phase) {
+        f103_flight f = {.launched=1};
+        double angle=0, rate=0;
+        int command[64] = {0}, held=0;
+        /* 低舵效时额外观察未发生导引接管、滚转环持续工作的情况。 */
+        for (unsigned t=0; t<settle_ms; ++t) {
+            if (t==75) rate=sign*156.0; /* 合成瞬时滚转扰动 */
+            tick(&f, t*1000, (int16_t)lround(rate*32768/2000), 0, DART_LED_RECORDING);
+            command[t%64] = f.offset[0];
+            if (t>=delay && (t-delay)%20==phase) held=command[(t-delay)%64];
+            double acc = -gain*held;
+            angle += (rate + 0.0005*acc)*0.001;
+            rate += 0.001*acc;
+            if (t>=699 && t<800) {
+                worst_angle = fmax(worst_angle, fabs(angle));
+                worst_rate = fmax(worst_rate, fabs(rate));
+            }
+            if (t+101>=settle_ms) assert(fabs(angle)<0.5 && fabs(rate)<5);
+        }
+    }
+    printf("Roll model G=%.3f, 700-800 ms: max |angle| %.3f deg, max |rate| %.3f deg/s\n",
+           gain, worst_angle, worst_rate);
+}
+
+int main(void)
+{
+    test_initial_reference(1);
+    test_initial_reference(-1);
+    test_saturation_and_wrap();
+    test_guide_reference();
+    const double nominal = 4 * 0.392e-3 / (15 * 1.844e-4) * (180 / 3.141592653589793);
+    test_closed_loop(nominal, 800);
+    /* 低舵效敏感性。历史 YAML 的四片 8° 示例与单片力矩推算不一致，分开验证。 */
+    test_closed_loop(0.75*nominal, 1200);
+    test_closed_loop(1190.0/(8*15), 3000);
+    puts("PASS: relative roll PD, zero bias, gaps, saturation, handover and model response");
+    return 0;
+}

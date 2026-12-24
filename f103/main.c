@@ -3,6 +3,7 @@
 #include "protocol.h"
 #include "timebase.h"
 #include "flight_control.h"
+#include "roll_recorder.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -22,6 +23,8 @@ static unsigned accel_ok,gyro_ok,accel_id,gyro_id,pwm_on;
 static f103_control control;
 #if !DART_F103_DEBUG_MODE
 static f103_flight flight;
+static volatile unsigned roll_log_enabled;
+static f103_roll_recorder roll_recorder;
 #endif
 static volatile uint32_t led_state,led_received;
 static dart_parser parser;
@@ -125,16 +128,36 @@ void TIM3_IRQHandler(void){
     if ((uint32_t)(ticks - led_received) > DART_HEARTBEAT_TIMEOUT_MS)
         led_state = DART_LED_OFFLINE;
     f103_flight_step(&flight, led_state, &s);
+    dart_roll_log snapshot;
+    unsigned emit_roll = 0;
     if (pwm_on) {
         volatile uint32_t *cc = &TIM2->CCR1;
+        uint16_t pwm[4];
         for (unsigned i=0; i<4; ++i) {
             int32_t pulse = (int32_t)control.pulses[i] + flight.offset[i];
-            cc[i] = (uint32_t)(pulse < 1000 ? 1000 : pulse > 2000 ? 2000 : pulse);
+            pwm[i] = (uint16_t)(pulse < 1000 ? 1000 : pulse > 2000 ? 2000 : pulse);
         }
+        uint32_t now_us = micros();
+        uint16_t before = TIM2->CNT;
+        for (unsigned i=0; i<4; ++i) cc[i] = pwm[i];
+        uint16_t after = TIM2->CNT;
+        if (roll_log_enabled)
+            emit_roll = f103_roll_record(&roll_recorder, &flight, &s, pwm, now_us, before, after, &snapshot);
     }
 #endif /* !DART_F103_DEBUG_MODE */
     if((uint32_t)(micros()-start)>800){s.flags|=IMU_SCHEDULE_LATE;missed_ticks++;}
+#if !DART_F103_DEBUG_MODE
+    if (roll_log_enabled && roll_recorder.primed) {
+        roll_recorder.pending.imu_flags = s.flags;
+        if (!dart_imu_control_valid(&s)) roll_recorder.pending.mode = ROLL_MODE_INVALID;
+    }
+#endif
     packet(DART_IMU,&s,sizeof(s));
+#if !DART_F103_DEBUG_MODE
+    /* 优先传感器包。拥塞时丢弃旁路日志，留出后续 IMU 包的队列空间。 */
+    if (emit_roll && ((tx_t-tx_h-1u)&(TX_SIZE-1u)) >= 3u*DART_WIRE_MAX)
+        packet(DART_ROLL_LOG, &snapshot, sizeof(snapshot));
+#endif
     if(TIM3->SR&TIM_SR_UIF)missed_ticks++;
 }
 static unsigned imu_ready(void){return accel_ok&&gyro_ok&&SystemCoreClock==72000000;}
@@ -149,7 +172,7 @@ static void sampling_set(unsigned on){
 static void pwm_set(unsigned on){
     if(on==pwm_on)return;
     if(!on){TIM2->CR1=TIM2->CCER=0;for(unsigned i=0;i<4;i++)pin(GPIOA,i,4);pwm_on=0;return;}
-    TIM2->PSC=SystemCoreClock/1000000-1;TIM2->ARR=19999;
+    TIM2->PSC=SystemCoreClock/1000000-1;TIM2->ARR=DART_PWM_PERIOD_US-1;
     TIM2->CCMR1=TIM_CCMR1_OC1M_1|TIM_CCMR1_OC1M_2|TIM_CCMR1_OC1PE|TIM_CCMR1_OC2M_1|TIM_CCMR1_OC2M_2|TIM_CCMR1_OC2PE;
     TIM2->CCMR2=TIM_CCMR2_OC3M_1|TIM_CCMR2_OC3M_2|TIM_CCMR2_OC3PE|TIM_CCMR2_OC4M_1|TIM_CCMR2_OC4M_2|TIM_CCMR2_OC4PE;
     volatile uint32_t *cc=&TIM2->CCR1;for(unsigned i=0;i<4;i++){cc[i]=control.pulses[i];pin(GPIOA,i,11);}
@@ -169,11 +192,18 @@ static void process_link(void){
                 uint32_t irq=__get_PRIMASK();__disable_irq();
 #if !DART_F103_DEBUG_MODE
                 f103_recorder_change(&flight, led_state, next);
+                if (!flight.launched) roll_recorder.primed = 0;
+                if (!f103_flight_window(next)) roll_log_enabled = 0;
 #endif
                 led_state=next; led_received=ticks;
                 __set_PRIMASK(irq);
             }
         }else if(p.type==DART_SYNC&&p.length==4){uint8_t reply[8];memcpy(reply,p.data,4);dart_put32(reply+4,micros());packet(DART_SYNC,reply,8);}
+#if !DART_F103_DEBUG_MODE
+        else if(p.type==DART_ROLL_LOG && !p.length){
+            roll_log_enabled = 1;
+        }
+#endif
 #if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
         else if(p.type==DART_GUIDE || p.type==DART_GUIDE_NEUTRAL){
             uint32_t now_us=micros();

@@ -48,7 +48,7 @@ static void test_trigger(void)
 static void check_neutral(const f103_flight *f)
 {
     for (unsigned j=0; j<4; ++j) assert(f->offset[j]==0);
-    assert(!f->guiding && !f->roll.integ && !f->roll.lp_q);
+    assert(!f->guiding && !f->roll.offset && !f->roll.lp_q);
 }
 
 static void test_bad_imu(void)
@@ -90,12 +90,15 @@ static void test_session_end(void)
         dart_imu s = sample(230000,0);
         s.gyro[0]=1639;
         f103_flight_step(&f,DART_LED_RECORDING,&s);
-        assert(f.roll.integ && f.offset[0]);
+        s.time_us+=1000;
+        f103_flight_step(&f,DART_LED_RECORDING,&s);
+        assert(f.roll_est.angle_udeg && f.offset[0]);
         f103_receive_guide(&f, 1000,-200, s.time_us);
         f103_flight_step(&f,DART_LED_RECORDING,&s);
         assert(f.guiding && f.have_guide);
         f103_flight_step(&f,stop[i],&s);
         check_neutral(&f);
+        assert(!f.roll_est.have_prev && !f.roll_est.angle_udeg && !f.roll_est.bias_raw);
         assert(!f.launched && !f.have_guide && !f.guide_us && !f.w10[0] && !f.w10[1]);
         assert(!(s.flags & IMU_TRIGGERED));
         /* 手动录像及延迟到达的旧包均不能重启。 */

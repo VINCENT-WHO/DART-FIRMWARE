@@ -6,6 +6,7 @@
 #include "protocol.h"
 #include "timebase.h"
 #include "imu_session.h"
+#include "roll_log.h"
 #include "auto_record.h"
 #include "avi.h"
 #include "camera_perf.h"
@@ -48,6 +49,11 @@ static imu_entry pre_trigger[DART_AUTO_PRE_SAMPLES] __attribute__((section(".cam
  * 硬件编码的条带重排缓冲放DTCM，不增加AXI或D2的占用。 */
 static uint8_t jpeg_out[DART_JPEG_OUT_MAX] __attribute__((section(".camera_buffer"), aligned(32)));
 static volatile unsigned imu_head, imu_tail;
+/* 辅助日志独立排队，不占 IMU 队列或命令回复队列。 */
+typedef struct { uint32_t rx_us; dart_roll_log log; } roll_entry;
+static roll_entry roll_queue[64];
+static volatile unsigned roll_head, roll_tail, roll_drops;
+static unsigned saved_roll;
 static dart_imu_session imu_session;
 static dart_packet replies[8];
 static volatile unsigned reply_head, reply_tail;
@@ -174,6 +180,13 @@ void USART3_IRQHandler(void)
         if (dart_imu_control_valid(&sample)) {
             for (unsigned k = 0; k < 3; k++) { latest_gyro[k] = sample.gyro[k]; latest_accel[k] = sample.accel[k]; }
         }
+    } else if (p.type == DART_ROLL_LOG) {
+        if (!imu_session.accepting) return;
+        unsigned next = (roll_head+1) % 64;
+        if (next==roll_tail || !dart_roll_log_packet(&p)) { roll_drops++; return; }
+        roll_queue[roll_head].rx_us = board_micros();
+        memcpy(&roll_queue[roll_head].log, p.data, sizeof(dart_roll_log));
+        __DMB(); roll_head = next;
     } else if (p.type == DART_SYNC && p.length == 8) {
         if (dart_get32(p.data) == sync_sent) {
             sync_ready_time = board_micros(); sync_f1_time = dart_get32(p.data + 4); sync_ready = 1;
@@ -194,6 +207,9 @@ static void send_led(void)
                    DART_LED_PREPARE;
     char text[16]; snprintf(text, sizeof(text), "LED %u", led);
     wire_send(DART_COMMAND, text, (unsigned)strlen(text)); last_led_sent = HAL_GetTick();
+    /* 旧 F103 忽略订阅。重复请求不重置采样时钟或控制器。 */
+    if (automatic && (state == ARMED || state == RECORDING))
+        wire_send(DART_ROLL_LOG, NULL, 0);
 }
 /* 长流程（保存、挂载、导出）里穿插发心跳，避免 F103 因 3.5s 无消息误报红灯。
  * 最多 500ms 发一次，单次约 0.15ms，不碰 SD、不分配内存。 */
@@ -270,6 +286,13 @@ static void drain_imu(void)
             if (pre_count < DART_AUTO_PRE_SAMPLES) pre_count++;
             if (state == ARMED && dart_record_trigger(&trigger, &entry.imu)) begin_recording(&entry);
         }
+    }
+    /* 首个触发样本可能仍在上述 IMU 队列中，进入录像后再写 PWM 快照。 */
+    while ((state == RECORDING || state == SAVING) && roll_tail != roll_head) {
+        roll_entry entry = roll_queue[roll_tail]; __DMB(); roll_tail = (roll_tail+1) % 64;
+        if ((int32_t)(entry.rx_us-end_us) < 0 &&
+            !log_packet(DART_LOG_ROLL, entry.rx_us, &entry.log, sizeof(entry.log)))
+            saved_roll++;
     }
 }
 static void save_frame(const uint8_t *bytes, uint32_t n, uint32_t time)
@@ -620,6 +643,7 @@ static void write_info(void)
         "录像：320x240 MJPEG（机内逐帧绿灯检测，画外接矩形并标注中心）；保存帧数=%lu，JPEG编码失败=%lu。\r\n"
         "IMU原始记录=%lu条；CSV=%lu行；序号缺口=%lu。\r\n"
         "IMU队列溢出=%lu；串口CRC错误=%lu；UART错误=%lu。\r\n"
+        "滚转PWM快照写入IMU.DLG=%u条，接收端丢弃=%u条。\r\n"
         "录像期间相机丢帧=%lu；无效帧=%lu；相机错误位=%lu。\r\n"
         "SD写盘：最大单次耗时=%lums；瞬断自动恢复=%lu次（失败=%lu次）。\r\n"
         "机载识别：评估帧=%lu；命中绿灯帧=%lu；中心坐标详见DETECT.CSV。\r\n"
@@ -640,6 +664,7 @@ static void write_info(void)
         (unsigned long)saved_imu, (unsigned long)csv_rows, (unsigned long)imu_gaps,
         (unsigned long)(imu_overflows - session_imu_overflows),
         (unsigned long)(parser.errors - session_crc_errors), (unsigned long)(uart_errors - session_uart_errors),
+        saved_roll, roll_drops,
         (unsigned long)(camera_drops - start_camera_drops), (unsigned long)(camera_invalid - start_camera_invalid),
         (unsigned long)camera_errors,
         (unsigned long)max_write_ms, (unsigned long)fs_disk_recoveries, (unsigned long)fs_disk_recovery_fails,
@@ -807,6 +832,7 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
     filter_export_us=filter_export_failed=0;
     det_reset_tracking(); det_reset_stats();
     pre_head = pre_count = 0; first_imu = 1; memset(&trigger, 0, sizeof(trigger));
+    roll_head = roll_tail = roll_drops = saved_roll = 0;
     session_imu_overflows = imu_overflows; session_crc_errors = parser.errors; session_uart_errors = uart_errors;
     directory[0] = 0; state = PREPARING; send_led(); usb_tf_set_busy(1);
     fs_disk_session_reset();

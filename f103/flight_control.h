@@ -3,10 +3,70 @@
 #include "control_mode.h"
 #include "auto_record.h"
 
+/* 角度参考随本轮触发建立，独立于舵面控制权和速率滤波器。 */
+typedef struct {
+    int32_t bias_sum, bias_raw;
+    unsigned bias_count, bias_valid;
+    int32_t angle_udeg, prev_raw;
+    uint32_t last_us;
+    unsigned have_prev;
+} f103_roll_estimate;
+
+/* 约 0.9～1.1 g（±24 g 量程）且三轴各小于约 3 °/s。 */
+static inline int f103_roll_still(const dart_imu *s)
+{
+    uint32_t norm2 = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        int32_t a = s->accel[i];
+        norm2 += (uint32_t)(a * a);
+        if (s->gyro[i] < -49 || s->gyro[i] > 49) return 0;
+    }
+    return norm2 >= 1229u * 1229u && norm2 <= 1502u * 1502u;
+}
+
+/* 就绪时每 128 个连续近静止样本更新一次零偏，发射后冻结。 */
+static inline void f103_roll_calibrate(f103_roll_estimate *r, const dart_imu *s, unsigned ready)
+{
+    enum { samples = 128 };
+    if (!ready || !f103_roll_still(s)) {
+        r->bias_count = r->bias_sum = 0;
+        return;
+    }
+    if (s->time_us - r->last_us > DART_AUTO_MAX_SAMPLE_GAP_US)
+        r->bias_count = r->bias_sum = 0;
+    r->last_us = s->time_us;
+    r->bias_sum += s->gyro[0];
+    if (++r->bias_count == samples) {
+        int32_t half = r->bias_sum < 0 ? -samples/2 : samples/2;
+        r->bias_raw = (r->bias_sum + half) / samples;
+        r->bias_valid = 1;
+        r->bias_count = r->bias_sum = 0;
+    }
+}
+
+/* 触发样本仅定零。从相邻有效样本的实际时间差做梯形积分，保留原始陀螺精度。
+ * (前值 + 现值) / 2 × 2000 / 32768 × dt_us 得到微度。 */
+static inline int32_t f103_roll_observe(f103_roll_estimate *r, const dart_imu *s)
+{
+    int32_t raw = (int32_t)s->gyro[0] - r->bias_raw;
+    uint32_t dt_us = s->time_us - r->last_us;
+    if (r->have_prev && dt_us <= DART_AUTO_MAX_SAMPLE_GAP_US) {
+        r->angle_udeg += (int32_t)((int64_t)(r->prev_raw + raw) * dt_us * 1000 / 32768);
+        /* 按最短方向回到初始姿态。舵面饱和不截断角度。 */
+        if (r->angle_udeg > 180000000) r->angle_udeg -= 360000000;
+        else if (r->angle_udeg < -180000000) r->angle_udeg += 360000000;
+    }
+    r->prev_raw = raw;
+    r->last_us = s->time_us;
+    r->have_prev = 1;
+    return f103_gyro_raw_to_dps10(raw);
+}
+
 typedef struct {
     dart_trigger trigger;
     volatile unsigned launched;
     uint32_t launch_us;
+    f103_roll_estimate roll_est;
     f103_roll_state roll;
     int32_t offset[4];              /* 实际写入中立点的偏置 */
     volatile unsigned guiding;
@@ -93,11 +153,24 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
         return;
     }
     unsigned valid = dart_imu_control_valid(s);
-    f103_launch_step(f, valid && led == DART_LED_ARMED, s);
+    unsigned ready = valid && led == DART_LED_ARMED;
+    f103_launch_step(f, ready, s);
     if (!valid || !f->launched) {
+#if F103_ROLL_ENABLE
+        if (!f->launched) f103_roll_calibrate(&f->roll_est, s, ready);
+        f->roll_est.have_prev = 0; /* 坏样本立即回中，保留已观测的相对角，不跨缺口积分。 */
+#endif
         f103_neutral(f);
         return;
     }
+    int32_t u = 0;
+#if F103_ROLL_ENABLE
+    /* 导引期间继续观测，断流回退仍以同一次触发为零点。只有滚转分支会把 u 写入舵面。 */
+    int32_t wx10 = f103_roll_observe(&f->roll_est, s);
+    u = f103_roll_step(&f->roll, wx10, f->roll_est.angle_udeg / 1000,
+                       F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_ANGLE_KP_Q8,
+                       F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
+#endif
 #if F103_GUIDE_ENABLE
     if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) >= F103_GUIDE_TIMEOUT_US)
         f->have_guide = f->neutral_requested = 0;
@@ -119,13 +192,6 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
     }
 #endif
     f->guiding = 0;
-    int32_t u = 0;
-#if F103_ROLL_ENABLE
-    u = f103_roll_step(&f->roll, f103_gyro_raw_to_dps10(s->gyro[0]),
-                       (s->time_us - f->launch_us) / 1000u,
-                       F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_KI_Q8,
-                       F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
-#endif
     /* 超时回退时各路分别追到当前滚转输出，全部汇合后恢复原滚转响应。
      * 关闭滚转时，回退目标为零。故障、会话结束和显式回中仍立即生效。 */
     unsigned pending = 0;

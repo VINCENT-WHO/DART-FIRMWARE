@@ -67,15 +67,29 @@ subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
     str(ROOT/'tests/test_guidance_control.c'),str(ROOT/'h750/guidance.c'),
     '-o',str(guide_exe),'-lm'],check=True)
 subprocess.run([str(guide_exe)],check=True)
-def run_module_test(name, *sources):
+def run_module_test(name, *sources, args=()):
     binary = out / (name + ('.exe' if os.name == 'nt' else ''))
     subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
                     *['-I'+str(ROOT/p) for p in ('common','h750','f103')],
                     str(ROOT/'tests'/(name+'.c')), *[str(ROOT/p) for p in sources],
                     '-o', str(binary), '-lm'], check=True)
-    subprocess.run([str(binary)], check=True)
+    subprocess.run([str(binary),*args], check=True)
 
 run_module_test('test_flight_control', 'common/auto_record.c')
+run_module_test('test_roll_angle', 'common/auto_record.c')
+roll_log=out/'roll_fixture.DLG'
+run_module_test('test_roll_log', 'common/auto_record.c', 'common/protocol.c', args=[str(roll_log)])
+roll_summary=decode_file(roll_log,out/'roll_decoded')
+assert roll_summary['roll_frames']==5 and roll_summary['imu_samples']==101
+assert not any(roll_summary[key] for key in ('roll_period_gaps','roll_unmatched_imu',
+    'roll_uncertain_latches','crc_or_format_errors','imu_sequence_gaps'))
+with (out/'roll_decoded/roll.csv').open(encoding='utf-8-sig',newline='') as stream:
+    roll=list(csv.DictReader(stream))
+    assert [r['mode'] for r in roll]==['roll','roll','guide','guide','guide']
+    assert float(roll[0]['roll_deg'])==-2.375 and float(roll[0]['time_from_launch_s'])==0.0198
+    assert float(roll[0]['common_us'])==int(roll[0]['roll_cmd_us'])<0
+    assert float(roll[0]['angle_kp'])==2.25 and float(roll[0]['rate_kp'])==0.4375
+    assert float(roll[0]['rate_kd'])==3/256 and int(roll[0]['bias_raw'])==-8
 run_module_test('test_guide_wire', 'h750/guidance.c', 'common/protocol.c', 'common/auto_record.c')
 run_module_test('camera_slot_sim')
 run_module_test('test_guidance_kf')
@@ -120,6 +134,7 @@ report['roi_bounds_halo_motion_reacquire_reset']='PASS'
 report['green_ekf_model_covariance_time_missing_gate_log']='PASS'
 report['f103_modes_pwm_imu_timeouts_and_h750_continuous_stream_session']='PASS'
 report['vision_los_guidance_kf_and_f103_control_math']='PASS'
+report['roll_pwm_log_roundtrip']='PASS'
 report['offline_tools_and_package']=tool_status
 report['python_tool_tests']=tool_counts
 report['result']='PASS' if avi_result=='PASS' and tool_status=='PASS' else 'PASS_WITH_SKIPS'

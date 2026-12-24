@@ -131,17 +131,25 @@ static void test_f103_control_math(void)
     /* 滚转低通无死区且正负严格对称（此前 +3 在右移截断下永远卡在 0）。 */
     f103_roll_state pos = {0}, neg = {0};
     for (unsigned t = 0; t < 200u; ++t) {
-        f103_roll_step(&pos, 3, t, F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_KI_Q8,
+        f103_roll_step(&pos, 3, 0, F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_ANGLE_KP_Q8,
                        F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
-        f103_roll_step(&neg, -3, t, F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_KI_Q8,
+        f103_roll_step(&neg, -3, 0, F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_ANGLE_KP_Q8,
                        F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
     }
     assert(pos.lp == 3 && neg.lp == -3);
     assert(pos.slow == 3 && neg.slow == -3);
     assert(pos.offset == -neg.offset);
 
-    /* 滚转 D 项标度：恒定角加速度 100 °/s²（每 ms 加 1 个 0.1°/s），kd_q8=256（1.0 µs/(°/s²)）
-     * 稳态时 acc≈1000（0.1°/s²），仅 D 项（kp=0, ki=0）输出应接近 100 µs 而非 1000 µs。 */
+    /* 角度与角速度反向时应能相互抵消，验证两种标度和共享阻尼。 */
+    f103_roll_state pd = {0};
+    assert(f103_roll_step(&pd, 0, 10000, 8, 0, 512, 225, 1) == 20);
+    assert(f103_roll_step(&pd, 0, -10000, 8, 0, 512, 225, 1) == -20);
+    for (unsigned t = 0; t < 100u; ++t)
+        f103_roll_step(&pd, -400, 10000, 8, 0, 512, 225, 1);
+    assert(pd.offset == 0);
+
+    /* 速率环 D 项标度：恒定角加速度 100 °/s²（每 ms 加 1 个 0.1°/s），kd_q8=256。
+     * 稳态时 acc≈1000（0.1°/s²），仅角加速度项输出应接近 100 µs。 */
     f103_roll_state ramp = {0};
     int32_t u_d = 0;
     for (unsigned t = 0; t < 200u; ++t) {
