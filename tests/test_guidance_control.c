@@ -90,7 +90,12 @@ static void test_f103_control_math(void)
     assert(f103_gyro_raw_to_dps10(-16384) == -10000);
     assert(f103_gyro_raw_to_dps10(32767) == 19999);
 
-    /* 分配矩阵正交性与零滚转耦合不变量。 */
+    /* 分配矩阵符号、正交性与零滚转耦合不变量：
+     * 抬头俯仰 [+, +, -, -]（ch1/ch2 正、ch3/ch4 负，四片同向上），偏航 [-, +, +, -]。 */
+    assert(f103_guide_bq(0u, 0u) > 0 && f103_guide_bq(1u, 0u) > 0 &&
+           f103_guide_bq(2u, 0u) < 0 && f103_guide_bq(3u, 0u) < 0);
+    assert(f103_guide_bq(0u, 1u) < 0 && f103_guide_bq(1u, 1u) > 0 &&
+           f103_guide_bq(2u, 1u) > 0 && f103_guide_bq(3u, 1u) < 0);
     int64_t sum_p = 0, sum_y = 0, dot_py = 0;
     for (unsigned i = 0; i < 4u; ++i) {
         int32_t bp = f103_guide_bq(i, 0u);

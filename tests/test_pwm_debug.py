@@ -161,7 +161,7 @@ class PwmProtocolTests(unittest.TestCase):
 
     def test_simulator_reports_manual_isolation_capability(self):
         protocol = self.protocol(pwm._SimulatedSerial())
-        self.assertEqual(protocol.status().pulses, (1379, 1458, 1500, 1511))
+        self.assertEqual(protocol.status().pulses, (1379, 1445, 1500, 1511))
         self.assertIn(("log", "← DEBUG manual_pwm=1"), self.events)
 
     def test_invalid_targets_never_reach_a_worker_mailbox(self):

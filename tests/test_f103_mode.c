@@ -24,8 +24,8 @@ static void normal_lifecycle(void)
     f103_control c; f103_control_init(&c, F103_MODE_NORMAL);
     dart_imu_session s = {0}; dart_imu sample = {0};
     assert(c.mode == F103_MODE_NORMAL && c.pwm_requested && c.imu_requested);
-    /* 2026-12-13 标定值按通道顺序用于正常模式启动输出。 */
-    const uint32_t expected_neutral[4] = {1379u, 1458u, 1500u, 1511u};
+    /* 标定值（CH2 于 2026-12-19 定为 1445）按通道顺序用于正常模式启动输出。 */
+    const uint32_t expected_neutral[4] = {1379u, 1445u, 1500u, 1511u};
     for (unsigned i = 0; i < 4; ++i) {
         assert(c.pulses[i] == expected_neutral[i]);
         assert(c.pulses[i] == f103_neutral_us[i]);
