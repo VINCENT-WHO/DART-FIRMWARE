@@ -5,11 +5,11 @@
 
 typedef struct {
     dart_trigger trigger;
-    unsigned launched;
+    volatile unsigned launched;
     uint32_t launch_us;
     f103_roll_state roll;
     int32_t offset[4];              /* 实际写入中立点的偏置 */
-    unsigned guiding;
+    volatile unsigned guiding;
     /* 主循环关中断写，TIM3 读。 */
     volatile int16_t w10[2];
     volatile unsigned have_guide;
@@ -32,8 +32,28 @@ static inline void f103_launch_step(f103_flight *f, unsigned ready, dart_imu *s)
     if (f->launched) s->flags |= IMU_TRIGGERED;
 }
 
+/* 无论保存成败，离开就绪/录像窗口都撤销本轮控制权限。 */
+static inline void f103_flight_reset(f103_flight *f)
+{
+    *f = (f103_flight){0};
+}
+
+static inline int f103_flight_window(unsigned led)
+{
+    return led == DART_LED_ARMED || led == DART_LED_RECORDING;
+}
+
+static inline void f103_recorder_change(f103_flight *f, unsigned previous, unsigned next)
+{
+    /* 处理同一个采样周期内连续收到的结束、准备、重新就绪心跳。 */
+    if (!f103_flight_window(next) ||
+        (next == DART_LED_ARMED && previous != DART_LED_ARMED))
+        f103_flight_reset(f);
+}
+
 static inline void f103_receive_guide(f103_flight *f, int16_t pitch, int16_t yaw, uint32_t now)
 {
+    if (!f->launched) return;
     f->w10[0] = pitch;
     f->w10[1] = yaw;
     f->guide_us = now;
@@ -50,14 +70,21 @@ static inline void f103_neutral(f103_flight *f)
 /* 采样有效性在触发和两条反馈路径之前统一判定。FRESH 只表示有新值。 */
 static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
 {
+    if (!f103_flight_window(led)) {
+        f103_flight_reset(f);
+        s->flags = (s->flags & ~IMU_TRIGGERED) | IMU_TRIGGER_SOURCE;
+        return;
+    }
     unsigned valid = dart_imu_control_valid(s);
-    f103_launch_step(f, valid && led == 2u, s);
-    if (!valid || !f->launched || led == 5u) {
+    f103_launch_step(f, valid && led == DART_LED_ARMED, s);
+    if (!valid || !f->launched) {
         f103_neutral(f);
         return;
     }
 #if F103_GUIDE_ENABLE
-    if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) < F103_GUIDE_TIMEOUT_US) {
+    if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) >= F103_GUIDE_TIMEOUT_US)
+        f->have_guide = 0;
+    if (led == DART_LED_RECORDING && f->have_guide) {
         int32_t ep = (f->w10[0] - f103_gyro_raw_to_dps10(s->gyro[1])) * F103_GUIDE_SIGN_PITCH;
         int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
         if (!f->guiding) memset(f->offset, 0, sizeof(f->offset));

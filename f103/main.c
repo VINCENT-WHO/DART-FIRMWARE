@@ -122,6 +122,8 @@ void TIM3_IRQHandler(void){
 #if !DART_F103_DEBUG_MODE
     /* 先判定采集是否已经超时，再将同一触发结果交给两板。 */
     if ((uint32_t)(micros()-start)>800u) s.flags |= IMU_SCHEDULE_LATE;
+    if ((uint32_t)(ticks - led_received) > DART_HEARTBEAT_TIMEOUT_MS)
+        led_state = DART_LED_OFFLINE;
     f103_flight_step(&flight, led_state, &s);
     if (pwm_on) {
         volatile uint32_t *cc = &TIM2->CCR1;
@@ -162,7 +164,15 @@ static void process_link(void){
             if(response){apply_control();link_text(DART_REPLY,response);}
             else if(!strncmp(text,"MODE ",5))link_text(DART_REPLY,"ERR MODE FIXED BY FIRMWARE");
             else if(!strncmp(text,"PWM ",4))link_text(DART_REPLY,"ERR PC COMMAND ONLY");
-            else if(!strncmp(text,"LED ",4)){led_state=(uint32_t)strtoul(text+4,NULL,10);led_received=ticks;}
+            else if(!strncmp(text,"LED ",4)){
+                unsigned next = (unsigned)strtoul(text+4,NULL,10);
+                uint32_t irq=__get_PRIMASK();__disable_irq();
+#if !DART_F103_DEBUG_MODE
+                f103_recorder_change(&flight, led_state, next);
+#endif
+                led_state=next; led_received=ticks;
+                __set_PRIMASK(irq);
+            }
         }else if(p.type==DART_SYNC&&p.length==4){uint8_t reply[8];memcpy(reply,p.data,4);dart_put32(reply+4,micros());packet(DART_SYNC,reply,8);}
 #if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
         else if(p.type==DART_GUIDE&&p.length==4){
@@ -170,7 +180,8 @@ static void process_link(void){
             int16_t w[2];memcpy(w,p.data,4);
             uint32_t now_us=micros();
             uint32_t irq=__get_PRIMASK();__disable_irq();
-            f103_receive_guide(&flight, w[0], w[1], now_us);
+            if (led_state == DART_LED_RECORDING)
+                f103_receive_guide(&flight, w[0], w[1], now_us);
             __set_PRIMASK(irq);
         }
 #endif
@@ -207,7 +218,7 @@ static void update_led(void){
        状态：1=准备慢闪，2=就绪常亮，3=记录快闪，4=整理文件双闪，
        5=完成慢闪，6=故障三闪（红），7=USB读卡（蓝），8=H750失联（红单闪）。 */
     unsigned state=led_state;
-    if((uint32_t)(ticks-led_received)>3500)state=8;   /* 心跳超时：红单闪，区别于故障三闪 */
+    if((uint32_t)(ticks-led_received)>DART_HEARTBEAT_TIMEOUT_MS)state=DART_LED_OFFLINE;   /* 心跳超时：红单闪，区别于故障三闪 */
     uint32_t phase=ticks%2000u;unsigned pin_number=5,on=0;
     if(state==1)on=phase<250;
     else if(state==2)on=1;

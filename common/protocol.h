@@ -6,6 +6,11 @@
 #define DART_PAYLOAD_MAX 80u
 #define DART_WIRE_MAX 96u
 enum { DART_IMU=1, DART_COMMAND=2, DART_REPLY=3, DART_SYNC=4, DART_GUIDE=5 };
+/* H750 记录状态心跳，沿用 LED n 文本协议。 */
+enum { DART_LED_PREPARE=1, DART_LED_ARMED=2, DART_LED_RECORDING=3,
+       DART_LED_SAVING=4, DART_LED_DONE=5, DART_LED_ERROR=6, DART_LED_USB=7,
+       DART_LED_OFFLINE=8 };
+#define DART_HEARTBEAT_TIMEOUT_MS 3500u
 typedef struct { uint8_t type; uint32_t seq; uint16_t length; uint8_t data[DART_PAYLOAD_MAX]; } dart_packet;
 typedef struct { uint8_t data[DART_WIRE_MAX]; unsigned count,discard; uint32_t errors; } dart_parser;
 typedef struct {

@@ -188,8 +188,10 @@ void USART3_IRQHandler(void)
 
 static void send_led(void)
 {
-    unsigned led = state == ARMED ? 2 : state == RECORDING ? 3 : state == SAVING ? 4 :
-                   state == DONE ? 5 : state == ERROR_STATE ? 6 : state == USB_READER ? 7 : 1;
+    unsigned led = state == ARMED ? DART_LED_ARMED : state == RECORDING ? DART_LED_RECORDING :
+                   state == SAVING ? DART_LED_SAVING : state == DONE ? DART_LED_DONE :
+                   state == ERROR_STATE ? DART_LED_ERROR : state == USB_READER ? DART_LED_USB :
+                   DART_LED_PREPARE;
     char text[16]; snprintf(text, sizeof(text), "LED %u", led);
     wire_send(DART_COMMAND, text, (unsigned)strlen(text)); last_led_sent = HAL_GetTick();
 }
@@ -260,7 +262,7 @@ static void drain_imu(void)
 {
     while (imu_tail != imu_head) {
         imu_entry entry = imu_queue[imu_tail]; __DMB(); imu_tail = (imu_tail + 1) & 1023;
-        if (state == RECORDING) {
+        if (state == RECORDING || state == SAVING) {
             /* STOP 的往返期间还可能收到数据，只保存截止时刻以前的样本。 */
             if ((int32_t)(entry.rx_us - end_us) < 0) save_imu(&entry);
         } else if (state == PREPARING || state == ARMED) {
@@ -659,6 +661,8 @@ static void write_info(void)
 }
 static void close_session(void)
 {
+    /* 先解除自动控制，再排空录像。末帧仍可保存，但不能再发导引。 */
+    state = SAVING; send_led();
     if (camera_running) { camera_stop(); camera_running = 0; }
     stop_stream(); drain_imu();
     if (camera_mode) {
@@ -668,7 +672,6 @@ static void close_session(void)
         }
         if (!saved_frames) failed = 1;
     }
-    state = SAVING; send_led();
     if (video_open && saved_frames > 0 && !fs_disk_is_offline()) {
         /* 即使中途出现 IMU 溢出/相机异常等 failed，只要 SD 在线且已有完整帧，
          * 仍回到最后一个完整帧末尾补写 idx1 与 AVI 头，保证已录制的视频可正常播放。 */

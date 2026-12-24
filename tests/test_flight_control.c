@@ -80,8 +80,49 @@ static void test_bad_imu(void)
         }
     }
 }
+
+static void test_session_end(void)
+{
+    unsigned stop[] = {DART_LED_SAVING, DART_LED_DONE, DART_LED_ERROR,
+                       DART_LED_USB, DART_LED_PREPARE, DART_LED_OFFLINE};
+    for (unsigned i=0; i<sizeof(stop)/sizeof(stop[0]); ++i) {
+        f103_flight f = {.launched=1};
+        dart_imu s = sample(230000,0);
+        s.gyro[0]=1639;
+        f103_flight_step(&f,DART_LED_RECORDING,&s);
+        assert(f.roll.integ && f.offset[0]);
+        f103_receive_guide(&f, 1000,-200, s.time_us);
+        f103_flight_step(&f,DART_LED_RECORDING,&s);
+        assert(f.guiding && f.have_guide);
+        f103_flight_step(&f,stop[i],&s);
+        check_neutral(&f);
+        assert(!f.launched && !f.have_guide && !f.guide_us && !f.w10[0] && !f.w10[1]);
+        assert(!(s.flags & IMU_TRIGGERED));
+        /* 手动录像及延迟到达的旧包均不能重启。 */
+        f103_receive_guide(&f, 1000, -200, s.time_us);
+        f103_flight_step(&f,DART_LED_RECORDING,&s);
+        check_neutral(&f);
+        assert(!f.have_guide);
+    }
+    f103_flight f = {.launched=1};
+    f103_recorder_change(&f,DART_LED_ARMED,DART_LED_ARMED);
+    assert(f.launched);
+    f103_recorder_change(&f,DART_LED_ARMED,DART_LED_RECORDING);
+    assert(f.launched);
+    f103_recorder_change(&f,DART_LED_RECORDING,DART_LED_DONE);
+    f103_recorder_change(&f,DART_LED_DONE,DART_LED_ARMED);
+    assert(!f.launched);
+    for (unsigned i=0; i<=20; ++i) {
+        dart_imu s=sample(i*1000,5000);
+        f103_flight_step(&f,DART_LED_ARMED,&s);
+        assert(f.launched==(i==20));
+    }
+    f103_recorder_change(&f,DART_LED_RECORDING,DART_LED_ARMED);
+    assert(!f.launched);
+}
 int main(void)
 {
+    test_session_end();
     test_bad_imu();
     test_trigger();
     puts("PASS: F103 launch and H750 recording agree, dropout/wrap/debug fallback");
