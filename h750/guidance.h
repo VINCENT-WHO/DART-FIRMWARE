@@ -61,6 +61,12 @@ typedef struct {
     float   w_ref_yaw, w_ref_pitch;         /* °/s */
 } guide_state;
 
+/* 每次打开录像窗口时单独授权，手动录像不继承上次自动触发状态。 */
+static inline int guide_session_enabled(unsigned automatic, unsigned auto_fired, unsigned recording)
+{
+    return automatic && auto_fired && recording;
+}
+
 void guide_reset(guide_state *g);
 int  guide_step(guide_state *g);
 

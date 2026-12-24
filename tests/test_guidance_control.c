@@ -152,6 +152,13 @@ static void test_f103_control_math(void)
 
 int main(void)
 {
+    /* 手动 START 也会进入 RECORDING。上一轮的 auto_fired 不能给新录像授权。 */
+    for (unsigned fired = 0; fired <= 1; ++fired) {
+        assert(!guide_session_enabled(0, fired, 1));
+        assert(!guide_session_enabled(1, fired, 0));
+    }
+    assert(!guide_session_enabled(1, 0, 1));
+    assert(guide_session_enabled(1, 1, 1));
     test_vision_los();
     test_guidance_kf_and_range();
     test_f103_control_math();

@@ -300,7 +300,7 @@ static void frame_rotate180(uint8_t *frame)
     }
 }
 
-/* 把一帧检测结果喂给导引并下发 DART_GUIDE（录制中和录制结束后共用）。
+/* 仅在本次自动触发的录像窗口内下发导引。
  * frame_us 为 DCMI 帧完成时刻，避免被编码/SD 写入耗时拉偏 dt。 */
 static void guide_tick(const dart_detection *det, uint32_t frame_us)
 {
@@ -362,7 +362,8 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     timing.stage_us[0] = t1 - t0;
     if (result) { failed = 1; t4 = t1; goto profile_complete; }
     /* 检测完成后立即更新并下发导引，避免被 JPEG 编码、SD 写入延迟或编码失败阻塞。 */
-    guide_tick(&det, time);
+    if (guide_session_enabled(automatic, auto_fired, state == RECORDING))
+        guide_tick(&det, time);
     filter_row.measured[0]=(float)det.center_x_q16/65536.0f;
     filter_row.measured[1]=(float)det.center_y_q16/65536.0f;
     filter_row.measured[2]=(float)det.area_q8/256.0f;
