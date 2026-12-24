@@ -84,6 +84,15 @@ static inline int32_t f103_guide_bq(unsigned ch, unsigned axis)
     return (ch < 4u && axis < 2u) ? bq[ch][axis] : 0;
 }
 
+/* 导引及其交接均从上次已写入的通道偏置起步。 */
+static inline int32_t f103_slew_toward(int32_t old, int32_t target, int32_t step)
+{
+    int32_t d = target - old;
+    if (d > step) d = step;
+    if (d < -step) d = -step;
+    return old + d;
+}
+
 /* 导引内环单步力矩分配：输出更新到 out[4]（相对中立点 µs 偏置，含限幅与斜率限制）。 */
 static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, uint32_t v10,
                                          int32_t kw_pitch_q4, int32_t kw_yaw_q4,
@@ -97,9 +106,7 @@ static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, uint32_t v10,
         u100 = (u100 * 256) / (int32_t)kq8;                                  /* ÷(V/17)² */
         int32_t v = u100 / 100;                                              /* µs */
         if (v > max_us) v = max_us; else if (v < -max_us) v = -max_us;
-        int32_t d = v - out[i];
-        if (d > slew_us) d = slew_us; else if (d < -slew_us) d = -slew_us;
-        out[i] += d;
+        out[i] = f103_slew_toward(out[i], v, slew_us);
     }
 }
 

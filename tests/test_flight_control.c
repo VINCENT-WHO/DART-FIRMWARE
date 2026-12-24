@@ -120,11 +120,55 @@ static void test_session_end(void)
     f103_recorder_change(&f,DART_LED_RECORDING,DART_LED_ARMED);
     assert(!f.launched);
 }
+
+static void check_slew(f103_flight *f, dart_imu *s)
+{
+    int32_t previous[4];
+    memcpy(previous, f->offset, sizeof(previous));
+    f103_flight_step(f,DART_LED_RECORDING,s);
+    for (unsigned j=0;j<4;++j) {
+        int32_t delta = f->offset[j]-previous[j];
+        assert(delta>=-F103_GUIDE_SLEW_US && delta<=F103_GUIDE_SLEW_US);
+    }
+    s->time_us+=1000;
+}
+
+static void test_handover(void)
+{
+    f103_flight f={.launched=1};
+    dart_imu s=sample(0,0);
+    s.gyro[0]=1639;
+    for(unsigned i=0; i<800; ++i) {
+        f103_flight_step(&f,DART_LED_RECORDING,&s);
+        s.time_us+=1000;
+    }
+    assert(f.offset[1]>150 && !f.guiding);
+    f103_receive_guide(&f,-525,-373,s.time_us);
+    for(unsigned i=0; i<F103_GUIDE_TIMEOUT_US/1000; ++i) {
+        check_slew(&f,&s);
+        assert(f.guiding);
+    }
+    assert(f.offset[1]<0);
+    check_slew(&f,&s);
+    assert(!f.guiding && f.roll_transition);
+    /* 超时过渡中重新接管，同样必须从上一次写入的偏置继续。 */
+    f103_receive_guide(&f,525,373,s.time_us);
+    check_slew(&f,&s);
+    assert(f.guiding);
+    s.time_us+=F103_GUIDE_TIMEOUT_US;
+    for(unsigned i=0; i<200 && f.roll_transition; ++i) check_slew(&f,&s);
+    assert(!f.roll_transition && !f.guiding);
+    for (unsigned i=0;i<4;++i) assert(f.offset[i]==f.roll.offset);
+    /* 退出会话需要直接回中。 */
+    f103_flight_step(&f,DART_LED_DONE,&s);
+    check_neutral(&f);
+}
 int main(void)
 {
+    test_handover();
     test_session_end();
     test_bad_imu();
     test_trigger();
-    puts("PASS: F103 launch and H750 recording agree, dropout/wrap/debug fallback");
+    puts("PASS: launch, IMU validity, session end, roll/guide handover and timeout");
     return 0;
 }
