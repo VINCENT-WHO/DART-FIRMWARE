@@ -335,7 +335,8 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         int bx, by, bw, bh; int64_t sx, sy;
         uint32_t pixels = flood_component(x, y, &bx, &by, &bw, &bh, &sx, &sy, roi);
         timing_next(clock, DET_TIME_AREA);
-        if (pixels > DART_DET_AREA_MAX) goto candidate_done;
+        /* 边缘复制可能让一对亮像素留下单点。两条检测路径共用面积下限。 */
+        if (pixels < DART_DET_SMALL_AREA_MIN || pixels > DART_DET_AREA_MAX) goto candidate_done;
         /* 面积达标的候选直接通过（与原算法一致）；面积不足时改看峰值信噪比，
          * 只有相对局部背景足够突出才接受，避免把远距离小光斑全部丢掉。 */
         if (pixels < DART_DET_AREA_MIN && !snr_accept(frame, bx, by, bw, bh)) goto candidate_done;

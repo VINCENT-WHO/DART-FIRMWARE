@@ -59,6 +59,15 @@ int main(void)
     assert(a.center_x_q16==84*65536+32768 && a.center_y_q16==84*65536+32768);
     green(220,160,20,20);a=check(1);assert(a.box_x==220 && a.area_q8==396*256);
     green(20,20,20,20);a=check(1);assert(a.box_x==20); /* 同面积先到者 */
+    /* 同一对相邻绿像素在四角和内部都不能触发，角落的 2x2 光斑仍有效。 */
+    for (int j=0;j<4;++j) {
+        int x=(j&1)?318:0, y=(j&2)?239:0;
+        blank();green(x,y,2,1);check(0);
+        green(x,(j&2)?238:0,2,2);
+        det_reset_tracking();
+        assert(green_detect(frame,&a)==0 && a.found && a.area_q8>=3*256);
+    }
+    blank();green(100,100,2,1);check(0);
     blank();green(0,0,10,10);a=check(1);assert(a.box_x==0 && a.box_y==0);
     blank();green(100,100,20,20);rect(106,106,8,8,255,128,128);a=check(1);
     assert(a.area_q8==336*256 && a.center_x_q16==109*65536+32768);

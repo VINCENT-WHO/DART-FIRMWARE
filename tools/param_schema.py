@@ -172,7 +172,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["h750"],
         "category": "vision",
         "group": "detector",
-        "label": "远距兜底最小面积",
+        "label": "小目标最小面积",
         "unit": "px",
         "codec": "int",
         "suffix": "u",
@@ -183,7 +183,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [1, 2],
         "decimals": 0,
         "default": 3,
-        "desc": "主流程未检出时，在中值前原始掩膜启用峰值信噪比（SNR）兜底的最小像素数。",
+        "desc": "中值滤波后和原始掩膜兜底均执行此下限，小于主流程面积门槛时还须通过信噪比判定。",
         "effect": "调小 → 极远距离（15m+）更早锁定；调大 → 减少单像素噪点触发误锁。",
     },
     {
