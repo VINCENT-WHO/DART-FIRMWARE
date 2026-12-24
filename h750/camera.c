@@ -117,6 +117,7 @@ void camera_stop(void){HAL_NVIC_DisableIRQ(DCMI_IRQn);DCMI->IER=0;DCMI->CR&=~(DC
 int camera_take(const uint8_t **bytes,uint32_t *length,uint32_t *time){
     uint32_t irq=__get_PRIMASK();__disable_irq();
     int slot=cam_take_newest(&slots,length,time);
+    camera_drops+=slots.discarded;
     if(slot>=0)*bytes=buffers[slot];
     __set_PRIMASK(irq);return slot;
 }

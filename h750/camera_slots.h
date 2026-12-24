@@ -28,6 +28,8 @@
 
 typedef struct {
     volatile unsigned state[CAM_SLOT_COUNT];
+    uint32_t last_taken_us;
+    unsigned have_last, discarded;          /* 本次取帧淘汰的 READY 数 */
     unsigned current;                       /* 正在接收的槽 */
     volatile uint32_t sizes[CAM_SLOT_COUNT]; /* 字节数 */
     volatile uint32_t times[CAM_SLOT_COUNT]; /* 帧接收完成的时刻，微秒 */
@@ -77,8 +79,20 @@ static inline int cam_take_newest(camera_slots *s, uint32_t *size, uint32_t *tim
     for (unsigned i = 0; i < CAM_SLOT_COUNT; i++)
         if (s->state[i] == CAM_SLOT_READY &&
             (best < 0 || (int32_t)(s->times[i] - s->times[best]) > 0)) best = (int)i;
+    /* 释放旧帧和重复时间戳，避免下一次取帧（含关机排空）倒退。
+     * 比较使用带符号的微秒差，允许计数器正常回绕。 */
+    if (best >= 0 && s->have_last && (int32_t)(s->times[best] - s->last_taken_us) <= 0)
+        best = -1;
+    s->discarded = 0;
+    for (unsigned i = 0; i < CAM_SLOT_COUNT; ++i) {
+        if ((int)i == best || s->state[i] != CAM_SLOT_READY) continue;
+        s->state[i] = CAM_SLOT_FREE;
+        s->discarded++;
+    }
     if (best >= 0) {
         *size = s->sizes[best]; *time = s->times[best];
+        s->last_taken_us = *time;
+        s->have_last = 1;
         CAM_SLOT_BARRIER();
         s->state[best] = CAM_SLOT_BUSY;
     }
@@ -93,6 +107,8 @@ static inline void cam_release(camera_slots *s, unsigned slot)
 static inline void cam_slots_reset(camera_slots *s)
 {
     for (unsigned i = 0; i < CAM_SLOT_COUNT; i++) { s->state[i] = CAM_SLOT_FREE; s->sizes[i] = 0; s->times[i] = 0; }
+    s->have_last = s->discarded = 0;
+    s->last_taken_us = 0;
     s->current = 0;
     s->state[0] = CAM_SLOT_FILLING;
 }

@@ -3,6 +3,7 @@
  *   旧策略：取最旧的就绪帧；槽满时丢弃新到的帧、保留旧帧（2.1.5 及更早）。
  *   新策略：取最新的就绪帧；槽满时淘汰最旧的就绪帧、保留新帧。
  * 同时检查不变量：任何时刻至多一个接收中的槽；接收目标绝不是处理中的槽。 */
+#include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -72,6 +73,7 @@ static void run(int policy_new, uint32_t phase, uint32_t jitter, uint32_t *age_s
         if (busy < 0) {
             uint32_t size, time;
             int slot = policy_new ? cam_take_newest(&s, &size, &time) : old_take(&s, &size, &time);
+            if (policy_new) drops += s.discarded;
             if (slot >= 0) {
                 uint32_t age = now - time;
                 if (taken > 20) { /* 跳过启动过渡 */
@@ -93,8 +95,37 @@ static void run(int policy_new, uint32_t phase, uint32_t jitter, uint32_t *age_s
     }
 }
 
+static void test_frame_order(void)
+{
+    camera_slots s;
+    uint32_t n, t;
+    cam_slots_reset(&s);
+    assert(cam_frame_complete(&s,820000,12)==CAM_FRAME_PUBLISHED);
+    assert(cam_frame_complete(&s,840000,16)==CAM_FRAME_PUBLISHED);
+    int id=cam_take_newest(&s,&n,&t);
+    assert(id>=0 && t==840000 && n==16 && s.discarded==1);
+    assert(check_invariants(&s,id));
+    cam_release(&s,(unsigned)id);
+    assert(cam_take_newest(&s,&n,&t)==-1 && !s.discarded);
+    for (unsigned i=0;i<2;++i) {
+        assert(cam_frame_complete(&s,840000-i,20)==CAM_FRAME_PUBLISHED);
+        assert(cam_take_newest(&s,&n,&t)==-1 && s.discarded==1);
+    }
+    cam_slots_reset(&s);
+    assert(cam_frame_complete(&s,UINT32_MAX-10u,32)==CAM_FRAME_PUBLISHED);
+    id=cam_take_newest(&s,&n,&t);
+    assert(id>=0 && t==UINT32_MAX-10u);
+    cam_release(&s,(unsigned)id);
+    assert(cam_frame_complete(&s,5u,36)==CAM_FRAME_PUBLISHED);
+    assert(cam_frame_complete(&s,8u,40)==CAM_FRAME_PUBLISHED);
+    id=cam_take_newest(&s,&n,&t);
+    assert(id>=0 && t==8 && n==40 && s.discarded==1);
+    assert(check_invariants(&s,id));
+}
+
 int main(void)
 {
+    test_frame_order();
     const uint32_t frames_per_run = 280;
     for (int policy = 0; policy <= 1; policy++) {
         uint64_t sum = 0; uint32_t mx = 0, mn = 0xFFFFFFFFu; unsigned count = 0;

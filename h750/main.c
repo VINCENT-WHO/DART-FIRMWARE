@@ -321,8 +321,8 @@ static void guide_tick(const dart_detection *det, uint32_t frame_us)
     guide.gyro_y_dps = (float)gy * (2000.0f / 32768.0f);
     guide.gyro_z_dps = (float)gz * (2000.0f / 32768.0f);
     guide.acc_x_mps2 = (float)ax * (9.80665f * 24.0f / 32768.0f);
-    int32_t dt = guide_time_primed ? (int32_t)(frame_us - last_guide_us) : 20000;
-    guide.dt_us = dt > 0 ? (uint32_t)dt : 20000u;
+    if (guide_time_primed && (int32_t)(frame_us - last_guide_us) <= 0) return;
+    guide.dt_us = guide_time_primed ? frame_us - last_guide_us : 20000u;
     last_guide_us = frame_us;
     guide_time_primed = 1;
     int32_t since = (int32_t)(frame_us - start_us);
