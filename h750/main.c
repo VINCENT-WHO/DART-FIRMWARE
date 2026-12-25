@@ -1,6 +1,6 @@
 /* H750 自动记录器：上电准备 -> 加速度触发 -> 记录10秒 -> 生成可读文件。
  * 相机、TF 均在触发前完成初始化；除记录外还负责导引外环（追踪法），
- * 触发 0.8 s 后每帧向 F103 下发俯仰/偏航角速度指令，舵面内环在 F103 上执行。
+ * 自动录像默认在触发 0.7 s 后启动视觉，0.8 s 起允许下发导引，舵面内环在 F103 上执行。
  */
 #include "stm32h7xx_hal.h"
 #include "protocol.h"
@@ -364,8 +364,7 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     if ((int32_t)(time - start_us) < 0 || (int32_t)(time - end_us) >= 0) return;
     if (saved_frames >= MAX_FRAMES) { failed = 1; return; }
     if (DART_VIDEO_ROTATE_180) frame_rotate180((uint8_t *)bytes);
-    det_evals++;
-    uint32_t t0 = board_micros(), t1, tf, t2, t3, t4;
+    uint32_t t0 = board_micros(), t2, t3, t4;
     record_profile_row timing = {0};
     green_filter_row filter_row={0};
     filter_row.time_us=time-start_us;filter_row.avi_index=UINT32_MAX;filter_row.estimate.nis=-1;
@@ -374,25 +373,37 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     timing.avi_index = UINT32_MAX;
     timing.result = PROFILE_PROCESS_ERROR;
     unsigned frame_index = saved_frames;
-    dart_detection det;
-    int result = green_detect_profiled(bytes, &det, &timing.detection, board_micros);
-    t1 = board_micros();
-    timing.stage_us[0] = t1 - t0;
-    if (result) { failed = 1; t4 = t1; goto profile_complete; }
-    /* 检测完成后立即更新并下发导引，避免被 JPEG 编码、SD 写入延迟或编码失败阻塞。 */
-    if (guide_session_enabled(automatic, auto_fired, state == RECORDING))
-        guide_tick(&det, time);
-    filter_row.measured[0]=(float)det.center_x_q16/65536.0f;
-    filter_row.measured[1]=(float)det.center_y_q16/65536.0f;
-    filter_row.measured[2]=(float)det.area_q8/256.0f;
-    green_filter_step(&filter_state,time,det.found,filter_row.measured[0],
-        filter_row.measured[1],filter_row.measured[2],&filter_row.estimate);
-    tf=board_micros();timing.filter_us=filter_row.elapsed_us=tf-t1;
-    if (det.found) det_hits++;
-    green_annotate((uint8_t *)bytes, &det, (int)saved_frames,
-                   (int32_t)(((time - start_us) / 1000u) * 256u));
-    t2 = board_micros();
-    timing.stage_us[1] = t2 - tf;
+    dart_detection det = {0};
+    int result;
+    if (timing.capture_us < guide_vision_start_us(automatic)) {
+        /* 早帧即使排队到门限之后才处理，也只录像。保留每帧明细，不改 ROI、
+         * 最近命中、导引时基或任何视觉滤波状态，首个有效时段的帧自然从全图开始。 */
+        det.source = DET_SKIPPED;
+        timing.detection.search_mode = DET_SEARCH_SKIPPED;
+        filter_row.estimate.status = GF_SKIPPED;
+        t2 = board_micros();
+    } else {
+        det_evals++;
+        result = green_detect_profiled(bytes, &det, &timing.detection, board_micros);
+        uint32_t t1 = board_micros();
+        timing.stage_us[0] = t1 - t0;
+        if (result) { failed = 1; t4 = t1; goto profile_complete; }
+        /* 导引先于记录 EKF、JPEG 和写卡；手动录像和收尾排队帧不得下发。 */
+        if (guide_session_enabled(automatic, auto_fired, state == RECORDING))
+            guide_tick(&det, time);
+        filter_row.measured[0] = (float)det.center_x_q16 / 65536.0f;
+        filter_row.measured[1] = (float)det.center_y_q16 / 65536.0f;
+        filter_row.measured[2] = (float)det.area_q8 / 256.0f;
+        green_filter_step(&filter_state, time, det.found, filter_row.measured[0],
+                          filter_row.measured[1], filter_row.measured[2], &filter_row.estimate);
+        uint32_t tf = board_micros();
+        timing.filter_us = filter_row.elapsed_us = tf - t1;
+        if (det.found) det_hits++;
+        green_annotate((uint8_t *)bytes, &det, (int)saved_frames,
+                       (int32_t)((timing.capture_us / 1000u) * 256u));
+        t2 = board_micros();
+        timing.stage_us[1] = t2 - tf;
+    }
     uint32_t jpeg_size = DART_JPEG_OUT_MAX;
     result = jpeg_encode_yuv422(bytes, DART_JPEG_QUALITY, jpeg_out, &jpeg_size);
     t3 = board_micros();
@@ -609,6 +620,7 @@ static void write_profile_info(FIL *info)
         "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
         "RGB识别：G>=%u；2G-R-B>=%u；G-max(R,B)>=%u；原始绿色>=%u；最大面积=%u；封闭填孔=%u。\r\n"
         "绿色或中值支持不足%u像素时，绿色峰值须过信噪比；最多连续漏%u帧时，距上次命中>%u像素拒绝。\r\n"
+        "视觉启动：帧完成相对触发>=%lu us；此前仅录像，DETECT路径=3、TIMING搜索模式=3、FILTER状态=9。\r\n"
         "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，每侧至少扩展%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
         (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
@@ -616,16 +628,18 @@ static void write_profile_info(FIL *info)
         (unsigned long)DART_CAMERA_GAIN_RAW,
         DART_DET_G_MIN,2*DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_SMALL_AREA_MIN,DART_DET_AREA_MAX,
         DART_DET_FILL_HOLES,DART_DET_AREA_MIN,DART_DET_KEEP_MISSES,DART_DET_SMALL_JUMP_PX,
-        (unsigned)DART_DET_ROI_MIN_PADDING);
+        (unsigned long)guide_vision_start_us(automatic), (unsigned)DART_DET_ROI_MIN_PADDING);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
-    uint32_t divisor_filter=filter_log.attempts ? filter_log.attempts : 1;
+    uint32_t skipped = filter_log.status_count[GF_SKIPPED];
+    uint32_t estimates = filter_log.attempts - skipped;
+    uint32_t divisor_filter = estimates ? estimates : 1;
     n=snprintf(text,sizeof(text),
         "\r\n绿灯EKF：%s；模式=%s；x/y/vx/vy/s/ds；仅记录，不反馈ROI或控制。\r\n"
-        "估计尝试=%lu；明细=%lu；容量丢弃=%lu；平均=%lu us；最大=%lu us；导出=%lu us；导出失败=%lu。\r\n"
+        "估计尝试=%lu；未启动=%lu；明细（含未启动）=%lu；容量丢弃=%lu；平均=%lu us；最大=%lu us；导出=%lu us；导出失败=%lu。\r\n"
         "估计耗时独立计入TIMING的EKF估计列及处理总计，不计入检测/绘图列。\r\n"
         "状态：等待=%lu；初始化=%lu；更新=%lu；仅预测=%lu；拒绝观测=%lu；丢失=%lu；重建=%lu；时间无效=%lu；数值重置=%lu。\r\n",
         filter_path,GREEN_FILTER_CALIBRATED_K>0 ? "已设置K，s单位1/m" : "未标定：K=首次面积，s为相对距离倒数",
-        (unsigned long)filter_log.attempts,(unsigned long)filter_log.stored,(unsigned long)filter_log.dropped,
+        (unsigned long)estimates,(unsigned long)skipped,(unsigned long)filter_log.stored,(unsigned long)filter_log.dropped,
         (unsigned long)(filter_log.sum_us/divisor_filter),(unsigned long)filter_log.max_us,
         (unsigned long)filter_export_us,(unsigned long)filter_export_failed,
         (unsigned long)filter_log.status_count[0],(unsigned long)filter_log.status_count[1],
@@ -648,7 +662,7 @@ static void write_info(void)
         "触发阈值：X 轴（机体长轴）加速度绝对值严格大于 " DART_AUTO_THRESHOLD_TEXT "，连续至少20ms。\r\n"
         "采集时间：触发确认后10秒；IMU另保留至多约0.2秒触发前数据。\r\n"
         "触发时刻：F103=%lu us；H750接收=%lu us（各自开机计时，无真实日期）。\r\n"
-        "录像：320x240 MJPEG（机内逐帧绿灯检测，画外接矩形并标注中心）；保存帧数=%lu，JPEG编码失败=%lu。\r\n"
+        "录像：320x240 MJPEG（视觉启动后检测绿灯，画外接矩形并标注中心）；保存帧数=%lu，JPEG编码失败=%lu。\r\n"
         "IMU原始记录=%lu条；CSV=%lu行；序号缺口=%lu。\r\n"
         "IMU队列溢出=%lu；串口CRC错误=%lu；UART错误=%lu。\r\n"
         "滚转PWM快照写入IMU.DLG=%u条，接收端丢弃=%u条。\r\n"
@@ -881,6 +895,9 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
         "FILTER EKF6 K=first_area s=relative timestamp=capture log=FILTER.CSV");
     if (camera_mode) {
         char config[72];
+        snprintf(config,sizeof(config),"VISION start_us=%lu guide_us=%lu auto=%u",
+            (unsigned long)guide_vision_start_us(automatic), (unsigned long)GUIDE_START_US, automatic);
+        log_event(config);
         snprintf(config,sizeof(config),"EXP us=%lu lines=%lu raw=%lu verify=%lu gain_q4=%lu",
             (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
             (unsigned long)DART_CAMERA_EXPOSURE_RAW,(unsigned long)camera_exposure_verified,

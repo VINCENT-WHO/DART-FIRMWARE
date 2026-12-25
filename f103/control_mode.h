@@ -18,13 +18,31 @@ typedef enum { F103_MODE_NORMAL = 0, F103_MODE_DEBUG = 1 } f103_mode;
 #error "DART_F103_DEBUG_MODE must be 0 or 1"
 #endif
 enum { F103_PWM_EXPIRED = 1u, F103_IMU_EXPIRED = 2u };
-/* 四路舵机中点（零位）脉宽，单位 µs（CH1/3/4 为 2026-12-13 标定，CH2 于 2026-12-19 微调定为 1445）。
+/* 数组、调试命令和遥测始终按舵机 1..4（尾视左上、左下、右下、右上）排列。
+ * U68 排针朝下、Type-C 朝右时，从左到右为 TIM2 CH4..CH1。只在输出时换序。 */
+static const unsigned f103_servo_tim2_ch[4] = {4, 3, 2, 1};
+
+static inline void f103_pwm_write(volatile uint32_t *const ccr[4], unsigned servo_idx, uint32_t us)
+{
+    *ccr[f103_servo_tim2_ch[servo_idx] - 1] = us;
+}
+
+static inline void f103_pwm_write_all(volatile uint32_t *const ccr[4], const uint32_t pulses[4],
+                                      const int32_t offset[4])
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        int32_t us = (int32_t)pulses[i] + (offset ? offset[i] : 0);
+        f103_pwm_write(ccr, i, (uint32_t)(us < 1000 ? 1000 : us > 2000 ? 2000 : us));
+    }
+}
+
+/* 四路舵机中点（零位）脉宽，单位 µs（2026-12-25 pwm_neutral.json，按舵机编号排列）。
  * 标定关系：每 75 µs 约 5°，即 15 µs/°（按度数给舵偏时用这个换算）。
  * 修改后须重新编译并烧录控制板；正常模式上电以这些值输出，自动控制以此叠加偏置。 */
-#define F103_NEUTRAL_US_1 1379u    /* CH1 / PA0 实测中立点 */
-#define F103_NEUTRAL_US_2 1445u    /* CH2 / PA1 实测中立点（2026-12-19 微调） */
-#define F103_NEUTRAL_US_3 1500u    /* CH3 / PA2 实测中立点 */
-#define F103_NEUTRAL_US_4 1511u    /* CH4 / PA3 实测中立点 */
+#define F103_NEUTRAL_US_1 1434u    /* 1 号左上 / PA3 实测中立点 */
+#define F103_NEUTRAL_US_2 1436u    /* 2 号左下 / PA2 实测中立点 */
+#define F103_NEUTRAL_US_3 1512u    /* 3 号右下 / PA1 实测中立点 */
+#define F103_NEUTRAL_US_4 1561u    /* 4 号右上 / PA0 实测中立点 */
 static const uint32_t f103_neutral_us[4] = {
     F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
 };
@@ -45,16 +63,18 @@ static const uint32_t f103_neutral_us[4] = {
 /* 导引：H750 发来角速度指令后直接驱动舵面；超时自动回到滚转环。 */
 #define F103_GUIDE_ENABLE 1   /* 1=0.8s 后导引接管（追踪法） */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
- * Kw 取理论安全值：一阶环 + 纯延迟，相位裕度 45° → K·τ = π/4，τ≈55ms（上限 ~14.3/s）。
- * bq 俯仰与偏航舵效量级相同，两轴当前对称设为 6.0/s（2026-12-19 保守起步；
- * 原 916÷4 = 229 即 14.3/s 为理论上限，实测若偏慢可在此区间上调）。 */
-#define F103_GUIDE_KW_PITCH_Q4 96  /* 俯仰内环 6.0 /s，Q4 */
-#define F103_GUIDE_KW_YAW_Q4 96    /* 偏航内环 6.0 /s，Q4（待实测微调，上限 ~229） */
-#define F103_GUIDE_V10  170        /* 实测初速 17.0 m/s（单位 0.1 m/s），与 CFD 标定速度一致 */
+ * 基于 REC00026 实飞辩识（中末段空速 ~14 m/s、短周期固有频率 ~7.3–7.7 rad/s、实测舵机总滞后 ~25–30 ms）：
+ *   - 速度调度基准 V 由 17.0 m/s 改按中末段实飞巡航速度 14.0 m/s（自动放大 (17/14)² ≈ 1.47×）；
+ *   - 两轴内环增益对称设为 14.0 /s（Q4=224，贴近单轴理论 45° 相位裕度上限 ~14.3 /s）；
+ *   - 等效标称增益 20.6 /s（为 REC00026 的 3.44×），在 0.15×～1.00× CFD 舵效不确定度下内/外环均保持正稳定裕度；
+ *   - 配套斜率限幅放宽至 5 µs/ms（每 20 ms PWM 周期可达 100 µs ≈ 6.7°），避免大幅修正引入额外限速滞后。 */
+#define F103_GUIDE_KW_PITCH_Q4 224 /* 俯仰内环 14.0 /s，Q4 */
+#define F103_GUIDE_KW_YAW_Q4 224   /* 偏航内环 14.0 /s，Q4（与俯仰对称，上限 ~229） */
+#define F103_GUIDE_V10  140        /* 中末段巡航速度调度基准 14.0 m/s（单位 0.1 m/s，REC00026 实飞估速） */
 #define F103_GUIDE_TIMEOUT_US 100000u
 #define F103_GUIDE_MAX_US 225
-/* 斜率限制 3 µs/ms（20ms 内最多 60 µs），抑制舵机抖动。 */
-#define F103_GUIDE_SLEW_US 3
+/* 斜率限制 5 µs/ms（20 ms 内最多 100 µs ≈ 6.7°），兼顾响应速度与齿轮保护。 */
+#define F103_GUIDE_SLEW_US 5
 #define F103_GUIDE_SIGN_PITCH 1
 #define F103_GUIDE_SIGN_YAW 1
 

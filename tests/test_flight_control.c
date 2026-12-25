@@ -166,8 +166,29 @@ static void test_handover(void)
     f103_flight_step(&f,DART_LED_DONE,&s);
     check_neutral(&f);
 }
+static void test_pitch_gyro_damping(void)
+{
+    /* 右手系 gyro[1] 低头为正；指令 w10[0] 抬头为正，内环必须做负反馈阻尼。 */
+    f103_flight f = {.launched = 1};
+    dart_imu s = sample(900000, 0);
+    s.gyro[1] = 1638; /* ~+100 °/s（机头向下低头） */
+    f103_receive_guide(&f, 0, 0, s.time_us);
+    f103_flight_step(&f, DART_LED_RECORDING, &s);
+    assert(f.guiding);
+    /* 低头时应输出抬头偏置 [+, +, -, -] 抑制低头。 */
+    assert(f.offset[0] > 0 && f.offset[1] > 0 && f.offset[2] < 0 && f.offset[3] < 0);
+
+    /* 已以 100 °/s 低头且指令也要求 -100 °/s 低头时，误差接近零，不应继续放大输出。 */
+    f103_flight f2 = {.launched = 1};
+    f103_receive_guide(&f2, -1000, 0, s.time_us);
+    f103_flight_step(&f2, DART_LED_RECORDING, &s);
+    assert(f2.guiding);
+    for (unsigned i = 0; i < 4; ++i) assert(f2.offset[i] == 0);
+}
+
 int main(void)
 {
+    test_pitch_gyro_damping();
     test_handover();
     test_session_end();
     test_bad_imu();

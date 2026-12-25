@@ -19,7 +19,7 @@
 #define GREEN_FILTER_S_MAX 1000.0f
 enum { GF_X,GF_Y,GF_VX,GF_VY,GF_S,GF_DS,GF_DIM };
 enum { GF_WAIT,GF_INIT,GF_UPDATE,GF_PREDICT,GF_REJECT,GF_LOST,GF_REINIT,
-       GF_TIME_INVALID,GF_NUMERIC_RESET,GF_STATUS_COUNT };
+       GF_TIME_INVALID,GF_NUMERIC_RESET,GF_SKIPPED,GF_STATUS_COUNT }; /* 9=视觉尚未启动，仅日志占位 */
 
 typedef struct {
     float state[GF_DIM], covariance[GF_DIM][GF_DIM], area_scale;

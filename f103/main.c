@@ -21,6 +21,8 @@ static volatile uint8_t last_rx[32];
 static volatile unsigned sampling;
 static unsigned accel_ok,gyro_ok,accel_id,gyro_id,pwm_on;
 static f103_control control;
+/* 硬件通道顺序，舵机映射统一由 f103_pwm_write 处理。 */
+static volatile uint32_t *const tim2_ccr[4] = {&TIM2->CCR1, &TIM2->CCR2, &TIM2->CCR3, &TIM2->CCR4};
 #if !DART_F103_DEBUG_MODE
 static f103_flight flight;
 static volatile unsigned roll_log_enabled;
@@ -131,7 +133,6 @@ void TIM3_IRQHandler(void){
     dart_roll_log snapshot;
     unsigned emit_roll = 0;
     if (pwm_on) {
-        volatile uint32_t *cc = &TIM2->CCR1;
         uint16_t pwm[4];
         for (unsigned i=0; i<4; ++i) {
             int32_t pulse = (int32_t)control.pulses[i] + flight.offset[i];
@@ -139,7 +140,7 @@ void TIM3_IRQHandler(void){
         }
         uint32_t now_us = micros();
         uint16_t before = TIM2->CNT;
-        for (unsigned i=0; i<4; ++i) cc[i] = pwm[i];
+        for (unsigned i=0; i<4; ++i) f103_pwm_write(tim2_ccr, i, pwm[i]);
         uint16_t after = TIM2->CNT;
         if (roll_log_enabled)
             emit_roll = f103_roll_record(&roll_recorder, &flight, &s, pwm, now_us, before, after, &snapshot);
@@ -175,7 +176,8 @@ static void pwm_set(unsigned on){
     TIM2->PSC=SystemCoreClock/1000000-1;TIM2->ARR=DART_PWM_PERIOD_US-1;
     TIM2->CCMR1=TIM_CCMR1_OC1M_1|TIM_CCMR1_OC1M_2|TIM_CCMR1_OC1PE|TIM_CCMR1_OC2M_1|TIM_CCMR1_OC2M_2|TIM_CCMR1_OC2PE;
     TIM2->CCMR2=TIM_CCMR2_OC3M_1|TIM_CCMR2_OC3M_2|TIM_CCMR2_OC3PE|TIM_CCMR2_OC4M_1|TIM_CCMR2_OC4M_2|TIM_CCMR2_OC4PE;
-    volatile uint32_t *cc=&TIM2->CCR1;for(unsigned i=0;i<4;i++){cc[i]=control.pulses[i];pin(GPIOA,i,11);}
+    f103_pwm_write_all(tim2_ccr, control.pulses, NULL);
+    for(unsigned i=0;i<4;i++)pin(GPIOA,i,11);
     TIM2->EGR=TIM_EGR_UG;TIM2->SR=0;TIM2->CCER=TIM_CCER_CC1E|TIM_CCER_CC2E|TIM_CCER_CC3E|TIM_CCER_CC4E;TIM2->CR1=TIM_CR1_ARPE|TIM_CR1_CEN;pwm_on=1;
 }
 static void apply_control(void){pwm_set(control.pwm_requested);sampling_set(control.imu_requested);}
@@ -216,8 +218,9 @@ static void process_link(void){
     }
 }
 static void status(void){
-    report("DART F103 v=" F103_FIRMWARE_VERSION " mode=%s mode_id=%u active=%u pwm=%u watch=%u\r\n",
-        control.mode==F103_MODE_NORMAL?"NORMAL":"DEBUG",(unsigned)control.mode,sampling,pwm_on,control.watching);
+    report("DART F103 v=" F103_FIRMWARE_VERSION " mode=%s mode_id=%u active=%u pwm=%u watch=%u pwm_map=%u%u%u%u\r\n",
+        control.mode==F103_MODE_NORMAL?"NORMAL":"DEBUG",(unsigned)control.mode,sampling,pwm_on,control.watching,
+        f103_servo_tim2_ch[0],f103_servo_tim2_ch[1],f103_servo_tim2_ch[2],f103_servo_tim2_ch[3]);
     report("IMU clk=%lu aid=%02X gid=%02X acc=%u gyro=%u samples=%lu late=%lu\r\n",
         (unsigned long)SystemCoreClock,accel_id,gyro_id,accel_ok,gyro_ok,(unsigned long)sequence,(unsigned long)missed_ticks);
     report("ERR txdrop=%lu spierr=%lu uarterr=%lu crc=%lu\r\n",(unsigned long)tx_drops,
@@ -272,7 +275,7 @@ static void command(char *s){
     }
     else if(sscanf(s,"PWM %u %u %c",&ch,&us,&tail)==2&&ch>=1&&ch<=4&&us>=1000&&us<=2000){
         if(!f103_control_pulse(&control,ch,us,ticks))pc_write("ERR DEBUG MODE REQUIRED\r\n");
-        else{(&TIM2->CCR1)[ch-1]=us;pc_write("OK PWM SET\r\n");}
+        else{f103_pwm_write(tim2_ccr,ch-1,us);pc_write("OK PWM SET\r\n");}
     }
     else if(!strcmp(s,"IMU START")||!strcmp(s,"IMU WATCH")||!strcmp(s,"IMU STOP")){
         const char *response=f103_control_imu(&control,s,imu_ready(),ticks);apply_control();report("%s\r\n",response);

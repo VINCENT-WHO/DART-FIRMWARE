@@ -9,8 +9,10 @@ import time
 
 MIN_US = 1000
 MAX_US = 2000
-DEFAULT_PULSES = (1379, 1445, 1500, 1511)
-SIMULATED_NEUTRALS = (1379, 1445, 1500, 1511)  # CH1–CH4, µs
+PWM_MAP = "4321"  # 舵机 1..4 对应 TIM2 通道；命令本身不换序。
+SERVO_PINS = tuple(f"PA{int(ch) - 1}" for ch in PWM_MAP)
+DEFAULT_PULSES = (1434, 1436, 1512, 1561)
+SIMULATED_NEUTRALS = DEFAULT_PULSES  # CH1–CH4, µs
 
 
 class ProtocolError(RuntimeError):
@@ -117,6 +119,9 @@ class _Protocol:
                         or fields.get("mode_id") != "1"):
                     self.trusted = False
                     raise ProtocolError("需要 2.1.0-debug 调试固件；当前模式不允许手动 PWM 调节。")
+                if fields.get("pwm_map") != PWM_MAP:
+                    self.trusted = False
+                    raise ProtocolError(f"舵机接线映射不匹配，需要 pwm_map={PWM_MAP} 的调试固件。")
                 if fields.get("active") not in ("0", "1") or fields.get("pwm") not in ("0", "1"):
                     raise ProtocolError("STATUS 启用状态字段不完整。")
                 header = fields
@@ -164,12 +169,12 @@ class _SimulatedSerial:
             if command.startswith("PING "):
                 reply = "PONG " + command[5:]
             elif command == "STATUS":
-                reply = ("DART F103 v=2.1.0-debug mode=DEBUG mode_id=1 active={} pwm={} watch=0\r\n"
+                reply = ("DART F103 v=2.1.0-debug mode=DEBUG mode_id=1 active={} pwm={} watch=0 pwm_map={}\r\n"
                          "IMU clk=72000000 aid=1E gid=0F acc=1 gyro=1 samples=0 late=0\r\n"
                          "ERR txdrop=0 spierr=0 uarterr=0 crc=0\r\n"
                          "PWM us={},{},{},{} timeout_ms=3000\r\n"
                          "DEBUG manual_pwm=1").format(
-                             int(self.active), int(self.pwm), *self.pulses)
+                             int(self.active), int(self.pwm), PWM_MAP, *self.pulses)
             elif command == "H7 AUTO OFF":
                 reply = "OK H7 TX"
             elif command == "IMU STOP":

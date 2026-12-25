@@ -14,6 +14,7 @@
  */
 
 #define GUIDE_START_US      800000u    /* 触发后 0.8 s 接管（滚转收敛更充分） */
+#define GUIDE_VISION_LEAD_US 100000u   /* 自动录像：识别与两套视觉滤波提前 0.1 s 启动 */
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */
 
 /* 导引律：追踪法 ω_ref = Kq · q。
@@ -61,6 +62,14 @@ typedef struct {
     float   los_rate_yaw, los_rate_pitch;   /* rad/s */
     float   w_ref_yaw, w_ref_pitch;         /* °/s */
 } guide_state;
+
+/* 相对触发确认的帧完成时间，不是主循环取帧时间，也不判定弹道最高点。
+ * 手动录像立即识别；调小接管延时不能使无符号减法下溢。 */
+static inline uint32_t guide_vision_start_us(unsigned automatic)
+{
+    return automatic && GUIDE_START_US > GUIDE_VISION_LEAD_US
+        ? GUIDE_START_US - GUIDE_VISION_LEAD_US : 0u;
+}
 
 /* 每次打开录像窗口时单独授权，手动录像不继承上次自动触发状态。 */
 static inline int guide_session_enabled(unsigned automatic, unsigned auto_fired, unsigned recording)

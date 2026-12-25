@@ -41,7 +41,7 @@
 #define DART_DET_ASPECT_APPLIES(px) (1)
 #endif
 
-enum { DET_NONE, DET_SUPPORTED, DET_WEAK };
+enum { DET_NONE, DET_SUPPORTED, DET_WEAK, DET_SKIPPED };
 /* 一次检测的结果；坐标为像素单位，原点在图像左上，X 向右、Y 向下。
  * 质心使用16位小数的定点信息（Q16），统计原始轮廓及封闭内部。 */
 typedef struct {
@@ -56,7 +56,7 @@ typedef struct {
     int green_fraction_x10000; /* 兼容字段，RGB面积策略固定为0 */
     int32_t score_x10000;  /* 原始绿色像素数*10000，不按填充量加分 */
     uint16_t green_area_px; /* 当前连通域的原始绿色像素数，不含补入部分 */
-    uint8_t source;        /* DET_NONE / DET_SUPPORTED / DET_WEAK */
+    uint8_t source;        /* DET_SKIPPED 为录像占位，区别于已搜索但未检出的 DET_NONE */
     uint8_t jump_blocked;  /* 最终搜索中是否拦截过远处小候选 */
     uint8_t peak_r, peak_g, peak_b; /* 小目标原始绿色峰值；无命中时为被拦截的最亮样本，未测为0 */
 } dart_detection;
@@ -74,11 +74,11 @@ enum {
     DET_TIME_INIT, DET_TIME_MASKS, DET_TIME_MEDIAN_GREEN, DET_TIME_SCAN,
     DET_TIME_FLOOD, DET_TIME_AREA, DET_TIME_SCORE, DET_TIME_FILL, DET_TIME_COUNT
 };
-enum { DET_SEARCH_FULL, DET_SEARCH_ROI, DET_SEARCH_FALLBACK };
+enum { DET_SEARCH_FULL, DET_SEARCH_ROI, DET_SEARCH_FALLBACK, DET_SEARCH_SKIPPED };
 typedef struct {
     uint32_t stage_us[DET_TIME_COUNT];
     uint16_t search_x, search_y, search_w, search_h; /* 本帧最初搜索框，全图坐标 */
-    uint32_t search_mode; /* 0全图，1局部，2局部后回退全图；耗时含两轮 */
+    uint32_t search_mode; /* 0全图，1局部，2局部后回退全图，3未启动 */
 } dart_detection_timing;
 int green_detect_profiled(const uint8_t *yuv422, dart_detection *out,
                           dart_detection_timing *timing, uint32_t (*now_us)(void));

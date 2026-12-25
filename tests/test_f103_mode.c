@@ -19,13 +19,39 @@ static void reply_to_h7(dart_imu_session *s, const char *text)
     dart_packet p = wire_packet(DART_REPLY, text, strlen(text));
     dart_imu_session_reply(s, &p);
 }
+static void servo_output_mapping(void)
+{
+    uint32_t regs[4] = {0};
+    volatile uint32_t *const ccr[4] = {&regs[0], &regs[1], &regs[2], &regs[3]};
+    f103_control c;
+    f103_control_init(&c, F103_MODE_NORMAL);
+    f103_pwm_write_all(ccr, c.pulses, NULL);
+    assert(regs[0] == c.pulses[3] && regs[1] == c.pulses[2] &&
+           regs[2] == c.pulses[1] && regs[3] == c.pulses[0]);
+
+    /* 不同舵机的偏置与中立点一起换序，仍按原限幅输出。 */
+    const int32_t offset[4] = {-500, 35, -12, 600};
+    f103_pwm_write_all(ccr, c.pulses, offset);
+    assert(regs[0] == 2000 && regs[1] == c.pulses[2] - 12 &&
+           regs[2] == c.pulses[1] + 35 && regs[3] == 1000);
+
+    f103_control_init(&c, F103_MODE_DEBUG);
+    f103_pwm_write_all(ccr, c.pulses, NULL);
+    for (unsigned servo = 1; servo <= 4; ++servo) {
+        assert(f103_control_pulse(&c, servo, 1600 + servo, 0));
+        f103_pwm_write(ccr, servo - 1, c.pulses[servo - 1]);
+        for (unsigned i = 0; i < 4; ++i) assert(regs[3 - i] == c.pulses[i]);
+    }
+    f103_pwm_write_all(ccr, c.pulses, NULL); /* 重新开启时保留手动目标 */
+    assert(regs[0] == 1604 && regs[1] == 1603 && regs[2] == 1602 && regs[3] == 1601);
+}
 static void normal_lifecycle(void)
 {
     f103_control c; f103_control_init(&c, F103_MODE_NORMAL);
     dart_imu_session s = {0}; dart_imu sample = {0};
     assert(c.mode == F103_MODE_NORMAL && c.pwm_requested && c.imu_requested);
-    /* 标定值（CH2 于 2026-12-19 定为 1445）按通道顺序用于正常模式启动输出。 */
-    const uint32_t expected_neutral[4] = {1379u, 1445u, 1500u, 1511u};
+    /* 2026-12-25 标定值按舵机编号顺序用于正常模式启动输出。 */
+    const uint32_t expected_neutral[4] = {1434u, 1436u, 1512u, 1561u};
     for (unsigned i = 0; i < 4; ++i) {
         assert(c.pulses[i] == expected_neutral[i]);
         assert(c.pulses[i] == f103_neutral_us[i]);
@@ -120,7 +146,8 @@ int main(void)
     f103_control boot; f103_control_init(&boot, F103_BOOT_MODE);
     assert(boot.mode == (DART_F103_DEBUG_MODE ? F103_MODE_DEBUG : F103_MODE_NORMAL));
     assert(boot.pwm_requested == !DART_F103_DEBUG_MODE && boot.imu_requested == !DART_F103_DEBUG_MODE);
-    normal_lifecycle(); debug_lifecycle(); handshake_validation();
+    servo_output_mapping(); normal_lifecycle(); debug_lifecycle(); handshake_validation();
+    puts("PASS: servo 1..4 -> TIM2 CH4..1, neutral, offsets, limits and manual PWM");
     puts("PASS: F103 normal continuous PWM/IMU, debug commands/timeouts/wrap, H750 session windows and wire acknowledgements");
     puts("NOTE: policy/protocol tests; physical PWM frequency and BMI088/UART timing require board validation");
     return 0;

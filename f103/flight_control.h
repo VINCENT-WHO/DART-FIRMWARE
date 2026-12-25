@@ -180,7 +180,9 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
             f->roll_transition = 1;
             return;
         }
-        int32_t ep = (f->w10[0] - f103_gyro_raw_to_dps10(s->gyro[1])) * F103_GUIDE_SIGN_PITCH;
+        /* 右手系绕 +Y 为低头正（REC00020 实飞验证：低头 gyro[1]>0、抬头 gyro[1]<0）；
+         * w10[0] 以抬头为正，取 -gyro[1] 作为抬头角速度反馈，保证俯仰内环为负反馈。 */
+        int32_t ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
         int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
         /* 保留前一周期的四路实际偏置，避免从滚转接管时跳到零。 */
         f->roll_transition = 1;

@@ -37,28 +37,39 @@ static void test_guidance_kf_and_range(void)
     guide_state g;
     guide_reset(&g);
 
-    /* 触发后 0.8 s 前仅预热滤波器，不输出指令。 */
+    /* 视觉门限前完全不滤波；门限到接管之间只预热，不输出指令。 */
     g.found = 1;
-    g.yaw_deg = 0.0f;
+    g.yaw_deg = -20.0f;
     g.pitch_deg = GUIDE_CAM_TILT_DEG;
-    g.area_px2 = 10.0f;
+    g.area_px2 = 100.0f;
     g.dt_us = 25000u;
-    g.since_trigger_us = 100000u;
+    uint32_t start = guide_vision_start_us(1);
+    assert(guide_vision_start_us(0) == 0u);
+    assert(start + 100000u == GUIDE_START_US);
+    if (start) {
+        g.since_trigger_us = start - 1u;
+        assert(!guide_step(&g) && !g.active && g.range_m == 0.0f);
+    }
+    g.since_trigger_us = start;
+    g.yaw_deg = 0.0f;
+    g.area_px2 = 10.0f;
     assert(guide_step(&g) == 0 && g.active == 0);
+    assert(g.los_rate_yaw == 0.0f);
 
     /* 首次有效面积应立即置位距离估计，而非从 0 m 爬坡，且径向速度无虚假尖峰。 */
     float expected_r = powf(GUIDE_K_A / 10.0f, 1.0f / GUIDE_P_R);
     assert(fabsf(g.range_m - expected_r) < 0.05f);
     assert(fabsf(g.vc_mps) < 0.5f);
 
-    /* 再稳态预热 5 帧，确保滤波器处于稳态后再做阶跃响应测试。 */
-    for (int i = 0; i < 5; ++i) {
+    /* 40 Hz，含首帧共 4 帧；下一帧刚好到达接管门限。 */
+    for (int i = 0; i < 3; ++i) {
         g.since_trigger_us += 25000u;
         assert(guide_step(&g) == 0);
     }
 
     /* 进入导引接管，输入 +10° 偏航阶跃（40 Hz，4 帧 = 100 ms）。 */
-    g.since_trigger_us = GUIDE_START_US;
+    g.since_trigger_us += g.dt_us;
+    assert(g.since_trigger_us == GUIDE_START_US);
     g.yaw_deg = 10.0f;
     for (int i = 0; i < 4; ++i) {
         assert(guide_step(&g) == 1 && g.active == 1);

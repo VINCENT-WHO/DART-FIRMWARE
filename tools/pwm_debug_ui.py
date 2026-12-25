@@ -7,7 +7,7 @@ import queue
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from pwm_debug import DEFAULT_PULSES, MAX_US, MIN_US, SIMULATED_NEUTRALS, DebugWorker
+from pwm_debug import DEFAULT_PULSES, MAX_US, MIN_US, SERVO_PINS, SIMULATED_NEUTRALS, DebugWorker
 from pwm_visual_theme import ACCENT, CANVAS, FONT, INK, LINE, MINT, MUTED, PAPER, install_theme
 
 
@@ -78,7 +78,7 @@ class PwmDebugApp:
         self.values = [tk.StringVar(value=str(v)) for v in self.targets]
         self.scales = [tk.DoubleVar(value=v) for v in self.targets]
         self.applied = [tk.StringVar(value="—") for _ in range(4)]
-        self.labels = [tk.StringVar() for _ in range(4)]
+        self.labels = [tk.StringVar(value=pos) for pos in ("左上", "左下", "右下", "右上")]
         self.neutrals = [tk.IntVar(value=v) for v in self.targets]
         self.neutral_text = [tk.StringVar(value=f"{v} µs") for v in self.targets]
         self._build()
@@ -288,7 +288,7 @@ class PwmDebugApp:
         head = tk.Frame(body, bg=PAPER)
         head.pack(fill="x")
         label(head, f"CH{i + 1}", size=16, bold=True).pack(side="left")
-        label(head, f"PA{i}", size=9, color=MUTED).pack(side="left", padx=(7, 0), pady=(3, 0))
+        label(head, SERVO_PINS[i], size=9, color=MUTED).pack(side="left", padx=(7, 0), pady=(3, 0))
         ttk.Entry(head, textvariable=self.labels[i], width=9, style="Field.TEntry").pack(side="right")
         label(head, "位置", size=9, color=MUTED).pack(side="right", padx=6)
 
@@ -560,7 +560,7 @@ class PwmDebugApp:
 
     def save_profile(self):
         data = {"format": "dart-pwm-neutral-v1", "channels": [
-            {"channel": i + 1, "pin": f"PA{i}", "label": self.labels[i].get(), "neutral_us": self.neutrals[i].get()}
+            {"channel": i + 1, "pin": SERVO_PINS[i], "label": self.labels[i].get(), "neutral_us": self.neutrals[i].get()}
             for i in range(4)
         ]}
         try:

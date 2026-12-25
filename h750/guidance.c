@@ -62,6 +62,11 @@ static float clampf(float v, float lo, float hi)
 
 int guide_step(guide_state *g)
 {
+    /* 即使其他调用者直接送入早期观测，也不推进视线角、距离或丢失计时。 */
+    if (g->since_trigger_us < guide_vision_start_us(1)) {
+        g->active = 0;
+        return 0;
+    }
     float dt = (float)g->dt_us * 1e-6f;
     if (dt < 0.005f) dt = 0.005f;
     if (dt > 0.060f) dt = 0.060f;
@@ -114,7 +119,7 @@ int guide_step(guide_state *g)
     g->los_rate_yaw = k_los_yaw.x1;
     g->los_rate_pitch = k_los_pitch.x1;
 
-    /* 到达接管时间之前不出指令，但滤波器一直在跑（预热）。 */
+    /* 视觉已启动，但到达接管时间之前只滤波，不出指令（包括回中）。 */
     if (g->since_trigger_us < GUIDE_START_US) {
         g->active = 0;
         return 0;

@@ -480,7 +480,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [0.05, 0.1, 0.2],
         "decimals": 2,
         "default": 0.8,
-        "desc": "发射触发后等待多久才开始下发 DART_GUIDE 指令（此前由 F103 滚转环稳定姿态，同时预热卡尔曼）。",
+        "desc": "触发确认后允许下发导引指令的时间。自动录像的识别和视觉滤波提前 0.1 s 启动，最早从触发时开始；手动录像不延迟识别、不下发导引。",
         "effect": "调大 → 给前段滚转收敛留更多时间，但压缩有效末段制导时间；调小 → 更早开始修偏。",
     },
     {
@@ -607,8 +607,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 0.25,
         "fine_steps": [0.25, 0.5, 1.0],
         "decimals": 2,
-        "default": 6.0,
-        "desc": "俯仰角速度闭环带宽增益（底层 Q4 定点存储，6.0 /s 对应 96）。理论相位裕度 45° 上限约 14.3 /s。",
+        "default": 14.0,
+        "desc": "俯仰角速度闭环带宽增益（底层 Q4 定点存储，14.0 /s 对应 224）。理论相位裕度 45° 上限约 14.3 /s。",
         "effect": "调大 → 俯仰响应更迅速、抗扰更强，但超过 ~14 /s 易引发高频抖振；调小 → 动作更柔顺。",
     },
     {
@@ -628,9 +628,9 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 0.25,
         "fine_steps": [0.25, 0.5, 1.0],
         "decimals": 2,
-        "default": 6.0,
+        "default": 14.0,
         "needs_calibration": True,
-        "desc": "偏航角速度闭环带宽增益（底层 Q4 存储）。当前与俯仰对称设为 6.0 /s 保守起步（对应 96），理论上限约 14.3 /s。",
+        "desc": "偏航角速度闭环带宽增益（底层 Q4 存储）。当前与俯仰对称设为 14.0 /s（对应 224），理论上限约 14.3 /s。",
         "effect": "调大 → 偏航修正更有力，但过大易左右高频摆尾；若实测偏航偏慢可在 8 ~ 14 /s 区间上调。",
     },
     {
@@ -650,8 +650,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 0.5,
         "fine_steps": [0.5, 1.0, 2.0],
         "decimals": 1,
-        "default": 17.0,
-        "desc": "动压速度调度基准（舵偏按 1/(V/17)² 缩放，与 17 m/s CFD 标定速度对齐）。",
+        "default": 14.0,
+        "desc": "动压速度调度基准（舵偏按 1/(V/17)² 缩放，当前按 REC00026 中末段空速设为 14.0 m/s，自动补偿动压约 1.47×）。",
         "effect": "按实测巡航速度填写：填小 → 舵偏自动放大（适配低速飞镖）；填大 → 舵偏缩小（适配高速发射）。",
     },
     {
@@ -692,8 +692,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 1,
         "fine_steps": [1, 2],
         "decimals": 0,
-        "default": 3,
-        "desc": "限制导引、接管和断流回退时的每毫秒脉宽变化。显式回中、无效采样及会话结束直接回中。",
+        "default": 5,
+        "desc": "限制导引、接管和断流回退时的每毫秒脉宽变化（5 µs/ms 对应每 20 ms 周期最多 100 µs）。显式回中、无效采样及会话结束直接回中。",
         "effect": "调大 → 舵机转向更干脆；调小 → 明显抑制高频锯齿抖动、保护舵机齿轮。",
     },
     {
@@ -852,7 +852,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["f103"],
         "category": "control",
         "group": "neutral",
-        "label": "1 号舵中立点（左上 · PA0）",
+        "label": "1 号舵中立点（左上 · PA3）",
         "unit": "µs",
         "codec": "int",
         "suffix": "u",
@@ -862,8 +862,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 5,
         "fine_steps": [1, 5, 15],
         "decimals": 0,
-        "default": 1379,
-        "desc": "尾视图左上舵机（TIM2 CH1）的零位脉宽，每 15 µs 约 1°。",
+        "default": 1434,
+        "desc": "尾视图左上舵机（TIM2 CH4）的零位脉宽，每 15 µs 约 1°。",
         "effect": "调整此项使 1 号舵面与镖体纵轴完全平齐。",
     },
     {
@@ -873,7 +873,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["f103"],
         "category": "control",
         "group": "neutral",
-        "label": "2 号舵中立点（左下 · PA1）",
+        "label": "2 号舵中立点（左下 · PA2）",
         "unit": "µs",
         "codec": "int",
         "suffix": "u",
@@ -883,8 +883,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 5,
         "fine_steps": [1, 5, 15],
         "decimals": 0,
-        "default": 1445,
-        "desc": "尾视图左下舵机（TIM2 CH2）的零位脉宽，每 15 µs 约 1°。",
+        "default": 1436,
+        "desc": "尾视图左下舵机（TIM2 CH3）的零位脉宽，每 15 µs 约 1°。",
         "effect": "调整此项使 2 号舵面与镖体纵轴完全平齐。",
     },
     {
@@ -894,7 +894,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["f103"],
         "category": "control",
         "group": "neutral",
-        "label": "3 号舵中立点（右下 · PA2）",
+        "label": "3 号舵中立点（右下 · PA1）",
         "unit": "µs",
         "codec": "int",
         "suffix": "u",
@@ -904,8 +904,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 5,
         "fine_steps": [1, 5, 15],
         "decimals": 0,
-        "default": 1500,
-        "desc": "尾视图右下舵机（TIM2 CH3）的零位脉宽，2026-12-13 标定为 1500 µs。",
+        "default": 1512,
+        "desc": "尾视图右下舵机（TIM2 CH2）的零位脉宽，每 15 µs 约 1°。",
         "effect": "调整此项使 3 号舵面与镖体纵轴完全平齐。",
     },
     {
@@ -915,7 +915,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["f103"],
         "category": "control",
         "group": "neutral",
-        "label": "4 号舵中立点（右上 · PA3）",
+        "label": "4 号舵中立点（右上 · PA0）",
         "unit": "µs",
         "codec": "int",
         "suffix": "u",
@@ -925,8 +925,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 5,
         "fine_steps": [1, 5, 15],
         "decimals": 0,
-        "default": 1511,
-        "desc": "尾视图右上舵机（TIM2 CH4）的零位脉宽，每 15 µs 约 1°。",
+        "default": 1561,
+        "desc": "尾视图右上舵机（TIM2 CH1）的零位脉宽，每 15 µs 约 1°。",
         "effect": "调整此项使 4 号舵面与镖体纵轴完全平齐。",
     },
 ]
@@ -1032,7 +1032,7 @@ def validate_values(values: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], 
     # Safety cross-checks
     if "DART_DET_SMALL_AREA_MIN" in normalized and "DART_DET_AREA_MIN" in normalized:
         if normalized["DART_DET_SMALL_AREA_MIN"] >= normalized["DART_DET_AREA_MIN"]:
-            errors.append("远距兜底最小面积必须小于主流程最小像素面积")
+            errors.append("远距兜底最小面积必须小于绿色与中值支持门槛")
     if "F103_GUIDE_KW_YAW_Q4" in normalized and normalized["F103_GUIDE_KW_YAW_Q4"] > 15.0:
         warnings.append("提示：偏航内环增益 Kw_yaw > 15 /s 已超过理论 45° 相位裕度上限，请先台架确认无振荡。")
     if "F103_GUIDE_KW_PITCH_Q4" in normalized and normalized["F103_GUIDE_KW_PITCH_Q4"] > 15.0:

@@ -87,6 +87,13 @@ static void test_csv(void)
     assert(n>0 && strstr(b,"1,,17,0,0,0,0,23,")==b);
     assert(commas(b)==30 && commas(green_filter_csv_header)==30);
     assert(!strstr(b,"nan") && !strstr(b,"inf"));
+    /* 视觉未启动仍保留 AVI 帧号和时间戳；状态 9 不冒充等待首次观测或零值测量。 */
+    green_filter_row skipped = {.time_us=699999, .avi_index=12,
+                                .estimate={.status=GF_SKIPPED, .nis=-1}};
+    assert(green_filter_csv_line(b,sizeof(b),13,&skipped)>0);
+    const char *prefix = "13,12,699999,0,9,0,0,0";
+    assert(strstr(b,prefix)==b && commas(b)==30);
+    assert(strspn(b+strlen(prefix),",")==23);
     row.measured[0]=100;row.measured[1]=80;row.measured[2]=100;
     green_filter_step(&f,200,1,100,80,100,&row.estimate);row.avi_index=0;
     n=green_filter_csv_line(b,sizeof(b),2,&row);

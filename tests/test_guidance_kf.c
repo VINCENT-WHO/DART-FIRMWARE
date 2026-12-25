@@ -24,10 +24,37 @@ static void compare_covariance(float r, float q, float p1)
         assert(k.p00*k.p11 >= k.p01*k.p01);
     }
 }
+static void test_vision_window(void)
+{
+    guide_state g;
+    guide_reset(&g);
+    g.found = 1;
+    g.dt_us = 20000u;
+    g.area_px2 = 16.0f;
+    g.yaw_deg = -12.0f;
+    uint32_t start = guide_vision_start_us(1);
+    if (GUIDE_START_US == 800000u) assert(start == 700000u);
+    for (uint32_t us = 0; us < start; us += g.dt_us) {
+        g.since_trigger_us = us;
+        assert(!guide_step(&g) && !g.active);
+        assert(!primed && !range_primed && !lost_us);
+        assert(k_los_yaw.p01 == 0 && k_los_pitch.p01 == 0 && k_range.p01 == 0);
+    }
+    g.since_trigger_us = start;
+    assert(!guide_step(&g) && !g.active && primed && range_primed);
+    g.since_trigger_us = GUIDE_START_US - 1u;
+    assert(!guide_step(&g) && !g.active);
+    g.since_trigger_us = GUIDE_START_US;
+    assert(guide_step(&g) && g.active && !g.neutral);
+    guide_reset(&g);
+    assert(!g.active && !primed && !range_primed && !lost_us);
+}
+
 int main(void)
 {
+    test_vision_window();
     compare_covariance(GUIDE_LOS_R, GUIDE_LOS_Q_ACC, 4.0f);
     compare_covariance(GUIDE_RANGE_R, GUIDE_RANGE_Q_ACC, 100.0f);
-    puts("PASS: guidance LOS/range covariance vs double reference, 400 updates each");
+    puts("PASS: vision start, output gate, session reset; LOS/range covariance vs double reference");
     return 0;
 }

@@ -65,7 +65,7 @@ class FakeBoard:
                 response = (
                     f"DART F103 v=2.1.0-{'debug' if debug else 'normal'} "
                     f"mode={self.mode} mode_id={int(debug)} "
-                    f"active={int(self.active)} pwm={int(self.pwm)} watch=0\r\n"
+                    f"active={int(self.active)} pwm={int(self.pwm)} watch=0 pwm_map=4321\r\n"
                     "IMU clk=72000000 aid=1E gid=0F acc=1 gyro=1 samples=42 late=0\r\n"
                     "ERR txdrop=2 spierr=0 uarterr=1 crc=0\r\n"
                     f"PWM us={','.join(map(str, self.pulses))} timeout_ms={3000 if debug else 0}"
@@ -116,6 +116,7 @@ class PwmProtocolTests(unittest.TestCase):
         return FastProtocol(board, lambda *event: self.events.append(event))
 
     def test_status_handles_fragmented_replies_and_error_counters(self):
+        self.assertEqual(pwm.SERVO_PINS, ("PA3", "PA2", "PA1", "PA0"))
         board = FakeBoard(fragment=1)
         board.active = True
         board.pulses = [1000, 2000, 1575, 1499]
@@ -132,6 +133,7 @@ class PwmProtocolTests(unittest.TestCase):
             lambda s: s.replace("active=0", "active=2"),
             lambda s: s.replace("pwm=0 ", ""),
             lambda s: s.replace("mode_id=1", "mode_id=0"),
+            lambda s: s.replace("pwm_map=4321", "pwm_map=1234"),
             lambda s: s.replace("timeout_ms=3000", "timeout_ms=0"),
             lambda s: s.replace("1500,1500,1575,1500", "999,1500,1575,1500"),
             lambda s: s.replace("DEBUG manual_pwm=1", "DEBUG manual_pwm=0"),
@@ -161,7 +163,7 @@ class PwmProtocolTests(unittest.TestCase):
 
     def test_simulator_reports_manual_isolation_capability(self):
         protocol = self.protocol(pwm._SimulatedSerial())
-        self.assertEqual(protocol.status().pulses, (1379, 1445, 1500, 1511))
+        self.assertEqual(protocol.status().pulses, (1434, 1436, 1512, 1561))
         self.assertIn(("log", "← DEBUG manual_pwm=1"), self.events)
 
     def test_invalid_targets_never_reach_a_worker_mailbox(self):
@@ -197,8 +199,9 @@ class PwmWorkerTests(unittest.TestCase):
             worker.run()
 
     def test_normal_old_debug_and_missing_header_never_send_control_or_cleanup(self):
-        boards = [FakeBoard(mode="NORMAL"), FakeBoard(manual=False), FakeBoard()]
+        boards = [FakeBoard(mode="NORMAL"), FakeBoard(manual=False), FakeBoard(), FakeBoard()]
         boards[2].status_transform = lambda s: s.replace("DART F103", "UNRECOGNIZED")
+        boards[3].status_transform = lambda s: s.replace(" pwm_map=4321", "")
         for board in boards:
             with self.subTest(mode=board.mode, manual=board.manual):
                 worker, events = self.make_worker(board)

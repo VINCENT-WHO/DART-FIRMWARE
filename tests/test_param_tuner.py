@@ -30,7 +30,10 @@ class ParamSchemaTests(unittest.TestCase):
         self.assertAlmostEqual(vals["F103_ROLL_KD_Q8"], 3/256, places=6)
         self.assertNotIn("F103_ROLL_KI_Q8", vals)
         self.assertNotIn("F103_ROLL_INT_DELAY_MS", vals)
-        self.assertEqual(vals["F103_NEUTRAL_US_3"], 1500)
+        for servo, neutral in enumerate((1434, 1436, 1512, 1561), 1):
+            key = f"F103_NEUTRAL_US_{servo}"
+            self.assertEqual(vals[key], neutral)
+            self.assertEqual(ps.PARAM_BY_ID[key]["default"], neutral)
         self.assertNotIn("F103_GUIDE_TEST", vals)
         self.assertNotIn("GUIDE_AFTER_DONE", vals)
 
