@@ -28,10 +28,16 @@ static void frame(guide_state *g, int found, uint32_t dt)
     if (guide_step(g)) assert(!guide_send(g, deliver));
     f103_flight_step(&f, DART_LED_RECORDING, &imu);
 }
-static void assert_centered(void)
+static void assert_released(void)
 {
-    assert(f.neutral_requested && f.have_guide && !f.guiding);
-    for (unsigned i=0; i<4; ++i) assert(!f.offset[i]);
+    assert(!f.neutral_requested && !f.have_guide && !f.guiding);
+    assert(f.roll.lp_q && f.roll.offset);
+    for (unsigned i=0; i<100 && f.roll_transition; ++i) {
+        imu.time_us+=1000;
+        f103_flight_step(&f,DART_LED_RECORDING,&imu);
+    }
+    assert(!f.roll_transition && f.roll.offset);
+    for (unsigned i=0; i<4; ++i) assert(f.offset[i]==f.roll.offset);
 }
 int main(void)
 {
@@ -44,33 +50,44 @@ int main(void)
     frame(&g,0,GUIDE_START_US-25000);
     assert(!packets);
     frame(&g,0,25000);
-    assert_centered();
+    assert_released();
     frame(&g,1,25000);
     assert(f.guiding && !f.neutral_requested && f.w10[0]==0 && f.w10[1]==0);
-    assert(f.offset[0]!=0); /* 同样的零速值在正常跟踪时必须闭环 */
+    for(unsigned i=0; i<20; ++i) {
+        imu.time_us+=1000;
+        f103_flight_step(&f,DART_LED_RECORDING,&imu);
+    }
+    assert(f.offset[0]>f.offset[2]); /* 正常零速包仍做俯仰阻尼 */
     g.yaw_deg=5.0f;
     frame(&g,1,25000);
     int16_t last=f.w10[1];
     assert(last<0 && last==g.w10[1]);
     for (unsigned i=0;i<12;++i) {
         frame(&g,0,25000);
-        assert(f.guiding && f.w10[1]==last);
+        assert(f.guiding && f.w10[1]==last && f.roll.offset);
     }
-    frame(&g,0,1);
-    assert_centered();
-    frame(&g,0,25000);
-    assert_centered();
-    uint32_t received=f.guide_us;
     uint8_t bad=0;
+    deliver(DART_GUIDE_RELEASE,&bad,1);
+    assert(f.have_guide && f.w10[1]==last);
+    frame(&g,0,1);
+    assert_released();
+    frame(&g,0,25000);
+    assert_released();
+    uint32_t received=f.guide_us;
     imu.time_us+=1000;
     deliver(DART_GUIDE_NEUTRAL,&bad,1);
     deliver(DART_GUIDE,NULL,0);
     assert(f.guide_us==received);
     frame(&g,1,25000);
     assert(f.guiding && !f.neutral_requested);
+    deliver(DART_GUIDE_NEUTRAL,NULL,0);
+    deliver(DART_GUIDE_RELEASE,NULL,0);
+    f103_flight_step(&f,DART_LED_RECORDING,&imu);
+    assert(f.neutral_requested && !f.guiding);
+    for (unsigned i=0; i<4; ++i) assert(!f.offset[i]);
     imu.time_us+=F103_GUIDE_TIMEOUT_US;
     f103_flight_step(&f,DART_LED_RECORDING,&imu);
     assert(!f.guiding && !f.have_guide);
-    puts("PASS: unobserved/zero-rate/hold/neutral/reacquisition/timeout across both boards");
+    puts("PASS: unobserved/zero-rate/hold/release/reacquisition/forced neutral across both boards");
     return 0;
 }

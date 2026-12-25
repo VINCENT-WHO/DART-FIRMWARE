@@ -89,9 +89,9 @@ try {
     $hello = 'CAL' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
     $null = Send-CalibrationCommand "PING $hello" "PONG $hello"
     $status = Send-CalibrationCommand 'STATUS' 'DART F103'
-    $dualMode = $status -match 'v=2\.(?:1\.0-(?:normal|debug)|2\.0-normal)(?:\s|$)'
+    $dualMode = $status -match 'v=2\.(?:1\.0-(?:normal|debug)|[23]\.0-normal)(?:\s|$)'
     if (-not $dualMode -and $status -notmatch 'v=2\.0(?:\s|$)') {
-        throw '不是本工具对应的 F103 v2.0、v2.1.0-normal/debug 或 v2.2.0-normal 固件，停止。'
+        throw '本工具仅识别 F103 v2.0、v2.1.0-normal/debug、v2.2.0-normal 和 v2.3.0-normal 固件。'
     }
 
     if ($CheckOnly) {

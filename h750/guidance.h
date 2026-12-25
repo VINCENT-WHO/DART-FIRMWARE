@@ -54,8 +54,8 @@ typedef struct {
     uint32_t dt_us;         /* 距上一帧的时间 */
     uint32_t since_trigger_us;
     /* 输出：俯仰/偏航角速度指令（0.1 °/s），内环在 F103 上以 1 kHz 执行 */
-    int     active;         /* 有消息要发，包括回中 */
-    int     neutral;        /* 显式回中，与正常跟踪时的零速区分 */
+    int     active;         /* 有消息要发，包括释放导引 */
+    int     release;        /* 仅保留滚转，与正常跟踪时的零速区分 */
     int16_t w10[2];         /* [0]=绕 Y（抬头正），[1]=绕 Z（左转正） */
     /* 调试量 */
     float   range_m, vc_mps;                /* 距离卡尔曼输出（暂未参与控制） */

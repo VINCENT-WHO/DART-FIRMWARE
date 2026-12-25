@@ -13,7 +13,7 @@ typedef enum { F103_MODE_NORMAL = 0, F103_MODE_DEBUG = 1 } f103_mode;
 #define F103_FIRMWARE_VERSION "2.1.0-debug"
 #elif DART_F103_DEBUG_MODE == 0
 #define F103_BOOT_MODE F103_MODE_NORMAL
-#define F103_FIRMWARE_VERSION "2.2.0-normal"
+#define F103_FIRMWARE_VERSION "2.3.0-normal"
 #else
 #error "DART_F103_DEBUG_MODE must be 0 or 1"
 #endif
@@ -46,11 +46,11 @@ static inline void f103_pwm_write_all(volatile uint32_t *const ccr[4], const uin
 static const uint32_t f103_neutral_us[4] = {
     F103_NEUTRAL_US_1, F103_NEUTRAL_US_2, F103_NEUTRAL_US_3, F103_NEUTRAL_US_4,
 };
-/* 前段滚转：θ 为触发以来绕机体 X 轴的相对角，目标为 0°。
+/* 全程滚转：θ 为触发以来绕机体 X 轴的相对角，目标为 0°。
  * u = Kθ·θ + Kω·ωx + Kα·dωx/dt，四路正偏置产生负滚转力矩。
  * 角度 PD 的 D 项与速率环的 P 项共用 Kω，避免重复叠加阻尼。
  * 角度由独立观测量给出，取代原来延时投入、饱和时冻结的速率积分。 */
-#define F103_ROLL_ENABLE 1        /* 1=前段滚转控制，导引接管后自动让位 */
+#define F103_ROLL_ENABLE 1        /* 1=自动控制窗口内从触发起持续稳滚 */
 #define F103_ROLL_ANGLE_KP_Q8 576 /* Kθ，单位 µs/°，Q8 */
 #define F103_ROLL_KP_Q4 7         /* Kω，单位 µs/(°/s)，Q4 */
 #define F103_ROLL_KD_Q8 3         /* Kα，单位 µs/(°/s²)，Q8 */
@@ -60,8 +60,8 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_ROLL_DIFF_SHIFT 4    /* 微分用慢低通，时间常数 2^4 = 16 ms */
 #define F103_ROLL_ACC_SHIFT 2     /* 加速度再平滑，约 4 ms */
 #define F103_ROLL_ACC_LIMIT 10000 /* 加速度限幅 1000 °/s²（0.1 °/s² 单位） */
-/* 导引：H750 发来角速度指令后直接驱动舵面；超时自动回到滚转环。 */
-#define F103_GUIDE_ENABLE 1   /* 1=0.8s 后导引接管（追踪法） */
+/* 导引叠加在滚转共模上，丢目标释放或断流时撤掉俯仰和偏航。 */
+#define F103_GUIDE_ENABLE 1   /* 1=允许叠加追踪法导引 */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
  * 基于 REC00026 实飞辩识（中末段空速 ~14 m/s、短周期固有频率 ~7.3–7.7 rad/s、实测舵机总滞后 ~25–30 ms）：
  *   - 速度调度基准 V 由 17.0 m/s 改按中末段实飞巡航速度 14.0 m/s（自动放大 (17/14)² ≈ 1.47×）；
@@ -88,7 +88,7 @@ static inline int32_t f103_gyro_raw_to_dps10(int32_t raw)
  * 2026-12-15 实物复核修正：抬头（向上力矩）需四片舵面同时向上偏转，
  * 俯仰符号由此前误翻 ch1/ch4 的 [−,+,−,+] 修正为 [+,+,−,−]；偏航保持 [−,+,+,−]。
  * 两列幅值均做零耦合对称归一化（俯仰 ±20920、偏航 ±21812），使四片和与列点积均严格为 0，
- * 保证滚转/俯仰/偏航三轴严格正交、无净滚转及俯仰-偏航串扰。 */
+ * 三列指令正交，俯仰和偏航差模的均值均为零。 */
 static inline int32_t f103_guide_bq(unsigned ch, unsigned axis)
 {
     static const int32_t bq[4][2] = {   /* [片][俯仰, 偏航] */
@@ -109,21 +109,81 @@ static inline int32_t f103_slew_toward(int32_t old, int32_t target, int32_t step
     return old + d;
 }
 
-/* 导引内环单步力矩分配：输出更新到 out[4]（相对中立点 µs 偏置，含限幅与斜率限制）。 */
-static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, uint32_t v10,
-                                         int32_t kw_pitch_q4, int32_t kw_yaw_q4,
-                                         int32_t max_us, int32_t slew_us, int32_t out[4])
+static inline int32_t f103_abs_us(int32_t x) { return x < 0 ? -x : x; }
+static inline int32_t f103_clamp_us(int32_t x, int32_t limit)
 {
-    uint32_t kq8 = v10 * v10 * 256u / (170u * 170u);
-    if (!kq8) kq8 = 1u;
-    for (unsigned i = 0; i < 4u; ++i) {
-        int32_t u100 = ((f103_guide_bq(i, 0u) * ep) >> 16) * kw_pitch_q4 / 16
-                     + ((f103_guide_bq(i, 1u) * ey) >> 16) * kw_yaw_q4 / 16; /* 0.01 µs */
-        u100 = (u100 * 256) / (int32_t)kq8;                                  /* ÷(V/17)² */
-        int32_t v = u100 / 100;                                              /* µs */
-        if (v > max_us) v = max_us; else if (v < -max_us) v = -max_us;
-        out[i] = f103_slew_toward(out[i], v, slew_us);
+    return x > limit ? limit : x < -limit ? -limit : x;
+}
+
+/* 中立点和限幅独立可调。按四路较小的物理余量收紧，避免末级截断破坏共模。 */
+static inline int32_t f103_servo_limit(int32_t limit)
+{
+    for (unsigned i=0; i<4; ++i) {
+        int32_t room = 500 - f103_abs_us((int32_t)f103_neutral_us[i] - 1500);
+        if (room < limit) limit = room;
     }
+    return limit;
+}
+
+static inline int32_t f103_pair_peak(int32_t a, int32_t b)
+{
+    return f103_abs_us(a) > f103_abs_us(b) ? f103_abs_us(a) : f103_abs_us(b);
+}
+
+/* 四路始终是 [r+a, r+b, r-a, r-b]。两对舵面共用 r，a、b 分别对应
+ * pitch-yaw 和 pitch+yaw。跟踪、释放和断流用同一分配器，保持两对的均值相等。 */
+static inline void f103_mix_step(int32_t roll, int32_t a, int32_t b,
+                                 int32_t limit, int32_t step, int32_t out[4])
+{
+    int32_t old = (out[0] + out[2]) / 2;
+    int32_t old_a = out[0] - old, old_b = out[1] - old;
+    roll = f103_clamp_us(roll, limit);
+
+    /* 先留出滚转行程，导引超出剩余行程时等比缩放。 */
+    int32_t room = limit - f103_abs_us(roll);
+    int32_t peak = f103_pair_peak(a, b);
+    if (peak > room) {
+        a = a * room / peak;
+        b = b * room / peak;
+    }
+
+    int32_t old_peak = f103_pair_peak(old_a, old_b);
+    /* 纯滚转限幅可能大于导引限幅。切入时按原斜率退回较小的范围。 */
+    int32_t previous_limit = f103_abs_us(old) + old_peak;
+    if (previous_limit > limit + step) limit = previous_limit - step;
+    /* 单路最大变化 = |Δr| + max(|Δa|, |Δb|)。增大共模需要收回差模时，
+     * 两者共享本拍的斜率，所以 2|Δr| ≤ 当前方向的余量 + step。 */
+    int32_t margin = limit - old_peak - (roll > old ? old : -old);
+    int32_t max_delta = margin < step ? (margin + step) / 2 : step;
+    /* 撤销导引时给差模至少一半斜率，避免滚转突变导致过期的导引一直残留。 */
+    if (!a && !b && old_peak) {
+        int32_t release = (step + 1) / 2;
+        if (release > old_peak) release = old_peak;
+        if (max_delta > step - release) max_delta = step - release;
+    }
+    int32_t r = f103_slew_toward(old, roll, max_delta);
+    int32_t remaining = step - f103_abs_us(r - old);
+    /* 差模仅使用本拍实际可用的行程和剩余斜率。 */
+    a = f103_slew_toward(old_a, a, remaining);
+    b = f103_slew_toward(old_b, b, remaining);
+    room = limit - f103_abs_us(r);
+    a = f103_clamp_us(a, room);
+    b = f103_clamp_us(b, room);
+    out[0] = r + a; out[2] = r - a;
+    out[1] = r + b; out[3] = r - b;
+}
+
+/* 两列反对称，计算前两路就能生成两对差模。合并 Q16、Q4、Q8 及
+ * 0.01 µs 换算后只取整一次，正负指令对称，避免向滚转共模引入舍入偏差。 */
+static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, int32_t roll,
+                                         int32_t out[4])
+{
+    const int32_t kq8 = F103_GUIDE_V10 * F103_GUIDE_V10 * 256 / (170 * 170);
+    const int32_t divisor = (65536 * 16 / 256 * 100) * (kq8 ? kq8 : 1);
+    int64_t p = (int64_t)f103_guide_bq(0, 0) * ep * F103_GUIDE_KW_PITCH_Q4;
+    int64_t y = (int64_t)f103_guide_bq(1, 1) * ey * F103_GUIDE_KW_YAW_Q4;
+    f103_mix_step(roll, (int32_t)((p-y)/divisor), (int32_t)((p+y)/divisor),
+                  f103_servo_limit(F103_GUIDE_MAX_US), F103_GUIDE_SLEW_US, out);
 }
 
 typedef struct {

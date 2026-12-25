@@ -119,17 +119,17 @@ int guide_step(guide_state *g)
     g->los_rate_yaw = k_los_yaw.x1;
     g->los_rate_pitch = k_los_pitch.x1;
 
-    /* 视觉已启动，但到达接管时间之前只滤波，不出指令（包括回中）。 */
+    /* 视觉已启动，但到达接管时间之前只滤波，不出指令（包括释放）。 */
     if (g->since_trigger_us < GUIDE_START_US) {
         g->active = 0;
         return 0;
     }
 
-    /* 只保持实际下发过的跟踪指令。未锁定或超时后持续请求回中。 */
+    /* 只保持实际下发过的跟踪指令。未锁定或超时后持续释放导引。 */
     if (!g->found) {
         lost_us += g->dt_us;
-        if (!g->active || g->neutral || lost_us > (uint32_t)(GUIDE_LOST_HOLD_MS * 1000.0f)) {
-            g->neutral = 1;
+        if (!g->active || g->release || lost_us > (uint32_t)(GUIDE_LOST_HOLD_MS * 1000.0f)) {
+            g->release = 1;
             g->w10[0] = 0; g->w10[1] = 0;
             g->w_ref_yaw = g->w_ref_pitch = 0.0f;
         }
@@ -137,7 +137,7 @@ int guide_step(guide_state *g)
         return 1;
     }
     lost_us = 0;
-    g->neutral = 0;
+    g->release = 0;
 
     /* 追踪法：ω_ref = Kq · q（q 为视线角，经卡尔曼滤波）。
      * 右偏为正 → 绕 +Z 负角速度，所以 yaw 通道取负号；抬头为正。 */

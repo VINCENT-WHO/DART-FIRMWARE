@@ -87,7 +87,9 @@ with (out/'roll_decoded/roll.csv').open(encoding='utf-8-sig',newline='') as stre
     roll=list(csv.DictReader(stream))
     assert [r['mode'] for r in roll]==['roll','roll','guide','guide','guide']
     assert float(roll[0]['roll_deg'])==-2.375 and float(roll[0]['time_from_launch_s'])==0.0198
-    assert float(roll[0]['common_us'])==int(roll[0]['roll_cmd_us'])<0
+    assert all(float(r['common_us'])==int(r['roll_cmd_us'])<0 for r in roll)
+    assert all(int(r['pwm1_us'])-int(r['neutral1_us']) !=
+               int(r['pwm3_us'])-int(r['neutral3_us']) for r in roll[2:])
     assert float(roll[0]['angle_kp'])==2.25 and float(roll[0]['rate_kp'])==0.4375
     assert float(roll[0]['rate_kd'])==3/256 and int(roll[0]['bias_raw'])==-8
 run_module_test('test_guide_wire', 'h750/guidance.c', 'common/protocol.c', 'common/auto_record.c')

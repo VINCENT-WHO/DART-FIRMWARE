@@ -79,7 +79,7 @@ static void test_guidance_kf_and_range(void)
     assert(g.w_ref_yaw < -64.0f && g.w_ref_yaw > -105.0f);
     assert(g.w10[1] < -640);
 
-    /* 丢目标 < 300 ms 保持上一帧指令；超过 300 ms 归零。 */
+    /* 保持窗口结束后释放俯仰和偏航。 */
     int16_t held_wz = g.w10[1];
     g.found = 0;
     for (int i = 0; i < 10; ++i) { /* 250 ms */
@@ -91,7 +91,7 @@ static void test_guidance_kf_and_range(void)
         assert(guide_step(&g) == 1);
         g.since_trigger_us += 25000u;
     }
-    assert(g.neutral && g.w10[0] == 0 && g.w10[1] == 0);
+    assert(g.release && g.w10[0] == 0 && g.w10[1] == 0);
 }
 
 static void test_f103_control_math(void)
@@ -121,18 +121,14 @@ static void test_f103_control_math(void)
 
     /* 纯俯仰/纯偏航导引分配：斜率限幅、饱和限幅且四路和为 0。 */
     int32_t out[4] = {0, 0, 0, 0};
-    f103_guide_alloc_step(2000, 0, F103_GUIDE_V10,
-                          F103_GUIDE_KW_PITCH_Q4, F103_GUIDE_KW_YAW_Q4,
-                          F103_GUIDE_MAX_US, F103_GUIDE_SLEW_US, out);
+    f103_guide_alloc_step(2000, 0, 0, out);
     for (unsigned i = 0; i < 4u; ++i) {
         assert(out[i] == F103_GUIDE_SLEW_US || out[i] == -F103_GUIDE_SLEW_US);
     }
     assert(out[0] + out[1] + out[2] + out[3] == 0);
 
     for (int step = 0; step < 100; ++step) {
-        f103_guide_alloc_step(2000, 0, F103_GUIDE_V10,
-                              F103_GUIDE_KW_PITCH_Q4, F103_GUIDE_KW_YAW_Q4,
-                              F103_GUIDE_MAX_US, F103_GUIDE_SLEW_US, out);
+        f103_guide_alloc_step(2000, 0, 0, out);
     }
     for (unsigned i = 0; i < 4u; ++i) {
         assert(out[i] <= F103_GUIDE_MAX_US && out[i] >= -F103_GUIDE_MAX_US);
@@ -169,6 +165,67 @@ static void test_f103_control_math(void)
     assert(u_d >= 90 && u_d <= 110);
 }
 
+static void test_roll_mix(void)
+{
+    for (int sign=-1; sign<=1; sign+=2) {
+        int32_t out[4]={0}, reference[4]={0};
+        for (int i=0; i<100; ++i) {
+            f103_guide_alloc_step(400,-300,sign*40,out);
+            f103_guide_alloc_step(400,-300,0,reference);
+        }
+        /* 有余量时两轴差模保持不变，滚转仅改变均值。 */
+        for (int i=0; i<4; ++i) assert(out[i] == reference[i]+sign*40);
+        assert(reference[0] > reference[1] && reference[1] > 0);
+        assert(reference[0]==-reference[2] && reference[1]==-reference[3]);
+
+        /* 行程不足时优先保留共模，按同一比例缩小两组差模。 */
+        for (int i=0; i<100; ++i) f103_mix_step(sign*125, 300, -150, 225, 5, out);
+        assert(out[0]==sign*125+100 && out[2]==sign*125-100);
+        assert(out[1]==sign*125-50 && out[3]==sign*125+50);
+        /* 从顶满的差模开始，滚转反向也必须能收敛。 */
+        for (int i=0; i<500; ++i) f103_mix_step(-sign*225, 300, -150, 225, 1, out);
+        for (int i=0; i<4; ++i) assert(out[i]==-sign*225);
+    }
+
+    /* 独立配置的纯滚转上限大于混控上限时，禁止切入瞬间跳变。 */
+    int32_t out[4]={300,300,300,300};
+    for (int i=0; i<15; ++i) {
+        f103_mix_step(300, 175, 92, 225, 5, out);
+        for (int j=0; j<4; ++j) assert(out[j]==300-5*(i+1));
+    }
+    /* 拨动滚转指令不能让过期的导引差模永久保留。 */
+    int32_t release[4]={225,-120,-225,120};
+    for (int i=0; i<75; ++i)
+        f103_mix_step(i%2 ? 225 : -225, 0, 0, 225, 5, release);
+    for (int i=1; i<4; ++i) assert(release[i]==release[0]);
+}
+
+static void test_mix_bounds(void)
+{
+    /* 穷举小范围内的合法前态、两种斜率与反向/饱和目标。 */
+    const int limit=5;
+    for (int r=-limit; r<=limit; ++r)
+    for (int a=-limit; a<=limit; ++a)
+    for (int b=-limit; b<=limit; ++b) {
+        if (f103_abs_us(r)+f103_pair_peak(a,b)>limit) continue;
+        for (int target=-7; target<=7; ++target)
+        for (int x=-8; x<=8; x+=4)
+        for (int y=-8; y<=8; y+=4)
+        for (int step=1; step<=5; step+=4) {
+            int32_t out[4]={r+a,r+b,r-a,r-b}, prev[4];
+            memcpy(prev,out,sizeof(prev));
+            f103_mix_step(target,x,y,limit,step,out);
+            for (int i=0; i<4; ++i) {
+                assert(f103_abs_us(out[i])<=limit);
+                assert(f103_abs_us(out[i]-prev[i])<=step);
+            }
+            assert(out[0]+out[2]==out[1]+out[3]);
+            int32_t applied=(out[0]+out[2])/2;
+            assert(f103_abs_us(target-applied)<=f103_abs_us(target-r));
+        }
+    }
+}
+
 int main(void)
 {
     /* 手动 START 也会进入 RECORDING。上一轮的 auto_fired 不能给新录像授权。 */
@@ -181,6 +238,8 @@ int main(void)
     test_vision_los();
     test_guidance_kf_and_range();
     test_f103_control_math();
+    test_roll_mix();
+    test_mix_bounds();
     puts("PASS: rotated LOS, responsive guidance KF & range prime, F103 2000dps/zero-roll bq/roll LPF & D scaling");
     return 0;
 }

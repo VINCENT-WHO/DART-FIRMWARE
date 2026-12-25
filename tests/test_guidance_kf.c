@@ -45,7 +45,7 @@ static void test_vision_window(void)
     g.since_trigger_us = GUIDE_START_US - 1u;
     assert(!guide_step(&g) && !g.active);
     g.since_trigger_us = GUIDE_START_US;
-    assert(guide_step(&g) && g.active && !g.neutral);
+    assert(guide_step(&g) && g.active && !g.release);
     guide_reset(&g);
     assert(!g.active && !primed && !range_primed && !lost_us);
 }

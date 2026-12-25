@@ -71,7 +71,10 @@ static void test_guide_reference(void)
             f103_guide_packet(&f, &p, t*1000);
         }
         tick(&f, t*1000, t<=96 ? 2048 : 0, 0, DART_LED_RECORDING);
-        if (t<181) assert(!f.offset[0]); /* 跟踪和显式回中时滚转均不能写舵 */
+        if (t<81) {
+            assert(f.guiding && f.offset[0]>0);
+            for (unsigned i=1; i<4; ++i) assert(f.offset[i]==f.offset[0]);
+        } else if (t<181) assert(!f.offset[0]); /* 强制回中仍优先于滚转 */
         if (t==181) assert(f.offset[0] == F103_GUIDE_SLEW_US);
     }
     assert(!f.guiding && !f.roll_transition);
@@ -80,7 +83,7 @@ static void test_guide_reference(void)
 
 /* 每 20 ms 锁存一次 PWM，叠加纯延迟。四片各 0.392 mN·m/°，15 µs/°，
  * Ixx=1.844e-4 kg·m²。比较的是模型真实角与真实角速度，避免只验证估计量。 */
-static void test_closed_loop(double gain, unsigned settle_ms)
+static void test_closed_loop(double gain, unsigned settle_ms, unsigned with_guide)
 {
     double worst_angle=0, worst_rate=0;
     for (int sign=-1; sign<=1; sign+=2)
@@ -89,11 +92,13 @@ static void test_closed_loop(double gain, unsigned settle_ms)
         f103_flight f = {.launched=1};
         double angle=0, rate=0;
         int command[64] = {0}, held=0;
-        /* 低舵效时额外观察未发生导引接管、滚转环持续工作的情况。 */
+        /* 导引期间用四路共模驱动滚转模型，检验切入后的滚转响应。 */
         for (unsigned t=0; t<settle_ms; ++t) {
             if (t==75) rate=sign*156.0; /* 合成瞬时滚转扰动 */
+            if (with_guide && t>=200 && t%25==0) f103_receive_guide(&f, 450, -225, t*1000);
             tick(&f, t*1000, (int16_t)lround(rate*32768/2000), 0, DART_LED_RECORDING);
-            command[t%64] = f.offset[0];
+            assert(f.guiding==(with_guide && t>=200));
+            command[t%64] = (f.offset[0]+f.offset[1]+f.offset[2]+f.offset[3])/4;
             if (t>=delay && (t-delay)%20==phase) held=command[(t-delay)%64];
             double acc = -gain*held;
             angle += (rate + 0.0005*acc)*0.001;
@@ -105,8 +110,8 @@ static void test_closed_loop(double gain, unsigned settle_ms)
             if (t+101>=settle_ms) assert(fabs(angle)<0.5 && fabs(rate)<5);
         }
     }
-    printf("Roll model G=%.3f, 700-800 ms: max |angle| %.3f deg, max |rate| %.3f deg/s\n",
-           gain, worst_angle, worst_rate);
+    printf("Roll model G=%.3f, guide=%u, 700-800 ms: max |angle| %.3f deg, max |rate| %.3f deg/s\n",
+           gain, with_guide, worst_angle, worst_rate);
 }
 
 int main(void)
@@ -116,10 +121,12 @@ int main(void)
     test_saturation_and_wrap();
     test_guide_reference();
     const double nominal = 4 * 0.392e-3 / (15 * 1.844e-4) * (180 / 3.141592653589793);
-    test_closed_loop(nominal, 800);
-    /* 低舵效敏感性。历史 YAML 的四片 8° 示例与单片力矩推算不一致，分开验证。 */
-    test_closed_loop(0.75*nominal, 1200);
-    test_closed_loop(1190.0/(8*15), 3000);
+    for (unsigned guide=0; guide<=1; ++guide) {
+        test_closed_loop(nominal, 800, guide);
+        /* 低舵效敏感性。历史 YAML 的四片 8° 示例与单片力矩推算不一致，分开验证。 */
+        test_closed_loop(0.75*nominal, 1200, guide);
+        test_closed_loop(1190.0/(8*15), 3000, guide);
+    }
     puts("PASS: relative roll PD, zero bias, gaps, saturation, handover and model response");
     return 0;
 }

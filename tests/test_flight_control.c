@@ -140,8 +140,9 @@ static void test_handover(void)
 {
     f103_flight f={.launched=1};
     dart_imu s=sample(0,0);
-    s.gyro[0]=1639;
+    s.gyro[0]=1450;
     for(unsigned i=0; i<800; ++i) {
+        if (i==790) s.gyro[0]=0;
         f103_flight_step(&f,DART_LED_RECORDING,&s);
         s.time_us+=1000;
     }
@@ -151,7 +152,9 @@ static void test_handover(void)
         check_slew(&f,&s);
         assert(f.guiding);
     }
-    assert(f.offset[1]<0);
+    assert(f.offset[1]<f.roll.offset && f.offset[3]>f.roll.offset);
+    assert(f.offset[0]+f.offset[2]==2*f.roll.offset);
+    assert(f.offset[1]+f.offset[3]==2*f.roll.offset);
     check_slew(&f,&s);
     assert(!f.guiding && f.roll_transition);
     /* 超时过渡中重新接管，同样必须从上一次写入的偏置继续。 */
@@ -186,8 +189,44 @@ static void test_pitch_gyro_damping(void)
     for (unsigned i = 0; i < 4; ++i) assert(f2.offset[i] == 0);
 }
 
+static void test_continuous_roll(void)
+{
+    /* 同一组 IMU 数据分别走纯滚转和三轴混控。导引、释放、重获和
+     * 断流均不能改变滚转估计或打断其反馈。 */
+    const dart_packet release = {.type=DART_GUIDE_RELEASE};
+    for (int sign=-1; sign<=1; sign+=2) {
+        f103_flight pure={0}, mixed={0};
+        for (unsigned t=0; t<=1400; ++t) {
+            dart_imu s=sample(t*1000, t<=20 ? 5000 : 0);
+            unsigned led=t<=20 ? DART_LED_ARMED : DART_LED_RECORDING;
+            if (t>=850 && t<1200) s.gyro[0]=sign*512;
+            if ((t>=820 && t<1000) || (t>=1100 && t<=1200)) {
+                if (t%20==0) f103_receive_guide(&mixed, 500, -300, s.time_us);
+            } else if (t==1000) {
+                f103_guide_packet(&mixed,&release,s.time_us);
+            }
+            dart_imu ref=s;
+            f103_flight_step(&pure,led,&ref);
+            f103_flight_step(&mixed,led,&s);
+            assert(mixed.roll_est.angle_udeg==pure.roll_est.angle_udeg);
+            assert(mixed.roll.offset==pure.roll.offset);
+            assert(mixed.guiding==((t>=820 && t<1000) || (t>=1100 && t<1300)));
+            if (t==980 || t==1170 || t==1299) {
+                assert(sign*pure.roll.offset>0);
+                assert(mixed.offset[0]!=mixed.offset[2] && mixed.offset[1]!=mixed.offset[3]);
+            }
+            if (t==1099 || t==1400) assert(!mixed.roll_transition);
+            if (t>=900 && (t<1200 || t>=1250)) {
+                assert(mixed.offset[0]+mixed.offset[2]==2*pure.roll.offset);
+                assert(mixed.offset[1]+mixed.offset[3]==2*pure.roll.offset);
+            }
+        }
+    }
+}
+
 int main(void)
 {
+    test_continuous_roll();
     test_pitch_gyro_damping();
     test_handover();
     test_session_end();

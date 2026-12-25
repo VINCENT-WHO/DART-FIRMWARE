@@ -45,7 +45,7 @@ static inline int f103_roll_record(f103_roll_recorder *r, const f103_flight *f,
         .angle_udeg=f->roll_est.angle_udeg, .rate_dps10=f->roll.lp, .acc_dps2_10=f->roll.acc,
         .bias_raw=f->roll_est.bias_raw, .roll_us=f->roll.offset,
         .angle_kp_q8=F103_ROLL_ANGLE_KP_Q8, .rate_kp_q4=F103_ROLL_KP_Q4,
-        .rate_kd_q8=F103_ROLL_KD_Q8, .limit_us=F103_ROLL_LIMIT_US,
+        .rate_kd_q8=F103_ROLL_KD_Q8, .limit_us=f103_servo_limit(F103_ROLL_LIMIT_US),
         .acc_limit=F103_ROLL_ACC_LIMIT, .sign=F103_ROLL_SIGN,
         .mode=f103_roll_mode(f,s), .imu_flags=s->flags, .version=DART_ROLL_LOG_VERSION,
         .status=f->roll_est.bias_valid ? ROLL_LOG_BIAS_VALID : 0

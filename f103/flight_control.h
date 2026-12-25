@@ -126,7 +126,13 @@ static inline void f103_receive_guide(f103_flight *f, int16_t pitch, int16_t yaw
 static inline void f103_guide_packet(f103_flight *f, const dart_packet *p, uint32_t now)
 {
     if (!f->launched) return;
-    if (p->type == DART_GUIDE_NEUTRAL && p->length == 0) {
+    if (p->type == DART_GUIDE_RELEASE && p->length == 0) {
+        /* 正常丢目标只释放导引，不能清除滚转滤波器或覆盖强制回中。 */
+        if (!f->neutral_requested) {
+            f->have_guide = 0;
+            f->w10[0] = f->w10[1] = 0;
+        }
+    } else if (p->type == DART_GUIDE_NEUTRAL && p->length == 0) {
         f103_receive_guide(f, 0, 0, now);
         f->neutral_requested = 1;
     } else if (p->type == DART_GUIDE && p->length == 4) {
@@ -165,11 +171,11 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
     }
     int32_t u = 0;
 #if F103_ROLL_ENABLE
-    /* 导引期间继续观测，断流回退仍以同一次触发为零点。只有滚转分支会把 u 写入舵面。 */
+    /* 从触发至会话结束，叠加或撤销导引时都保留滚转零点和滤波状态。 */
     int32_t wx10 = f103_roll_observe(&f->roll_est, s);
     u = f103_roll_step(&f->roll, wx10, f->roll_est.angle_udeg / 1000,
                        F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_ANGLE_KP_Q8,
-                       F103_ROLL_LIMIT_US, F103_ROLL_SIGN);
+                       f103_servo_limit(F103_ROLL_LIMIT_US), F103_ROLL_SIGN);
 #endif
 #if F103_GUIDE_ENABLE
     if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) >= F103_GUIDE_TIMEOUT_US)
@@ -184,24 +190,24 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
          * w10[0] 以抬头为正，取 -gyro[1] 作为抬头角速度反馈，保证俯仰内环为负反馈。 */
         int32_t ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
         int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
-        /* 保留前一周期的四路实际偏置，避免从滚转接管时跳到零。 */
+        /* 从上一拍的四路偏置出发，保留滚转共模。 */
         f->roll_transition = 1;
-        f103_guide_alloc_step(ep, ey, F103_GUIDE_V10,
-                              F103_GUIDE_KW_PITCH_Q4, F103_GUIDE_KW_YAW_Q4,
-                              F103_GUIDE_MAX_US, F103_GUIDE_SLEW_US, f->offset);
+        f103_guide_alloc_step(ep, ey, u, f->offset);
         f->guiding = 1;
         return;
     }
 #endif
     f->guiding = 0;
-    /* 超时回退时各路分别追到当前滚转输出，全部汇合后恢复原滚转响应。
-     * 关闭滚转时，回退目标为零。故障、会话结束和显式回中仍立即生效。 */
-    unsigned pending = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        f->offset[i] = f->roll_transition ?
-            f103_slew_toward(f->offset[i], u, F103_GUIDE_SLEW_US) : u;
-        if (f->offset[i] != u) pending = 1;
+    /* 退出导引时撤掉差模，继续跟随当前滚转。汇合后恢复纯滚转响应。 */
+    if (f->roll_transition) {
+        const int32_t limit = F103_ROLL_LIMIT_US > F103_GUIDE_MAX_US ?
+                              F103_ROLL_LIMIT_US : F103_GUIDE_MAX_US;
+        f103_mix_step(u, 0, 0, f103_servo_limit(limit), F103_GUIDE_SLEW_US, f->offset);
+        f->roll_transition = 0;
+        for (unsigned i=0; i<4; ++i)
+            if (f->offset[i] != u) f->roll_transition = 1;
+    } else {
+        for (unsigned i=0; i<4; ++i) f->offset[i] = u;
     }
-    f->roll_transition = pending;
 }
 #endif

@@ -43,7 +43,7 @@ CATEGORIES = [
         "chip": "f103",
         "groups": [
             {"id": "guide_inner", "title": "导引角速度内环", "desc": "1 kHz 陀螺闭环与速度调度力矩分配"},
-            {"id": "roll_pid", "title": "前段滚转角度 PD", "desc": "以触发姿态为 0°，导引接管前控制回正，导引断流时恢复"},
+            {"id": "roll_pid", "title": "全程滚转角度 PD", "desc": "以触发姿态为 0°，跟踪、丢目标和导引断流期间持续稳滚"},
             {"id": "neutral", "title": "四路舵机中立点", "desc": "逐路机械零位微调（每 15 µs 约 1° 舵偏）"},
         ],
     },
@@ -469,7 +469,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["h750"],
         "category": "guidance",
         "group": "pursuit",
-        "label": "导引接管延时",
+        "label": "叠加导引延时",
         "unit": "s",
         "codec": "int",
         "suffix": "u",
@@ -481,7 +481,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "decimals": 2,
         "default": 0.8,
         "desc": "触发确认后允许下发导引指令的时间。自动录像的识别和视觉滤波提前 0.1 s 启动，最早从触发时开始；手动录像不延迟识别、不下发导引。",
-        "effect": "调大 → 给前段滚转收敛留更多时间，但压缩有效末段制导时间；调小 → 更早开始修偏。",
+        "effect": "调大可延长纯滚转阶段，调小可更早叠加俯仰和偏航。滚转全程保持。",
     },
     {
         "id": "GUIDE_KQ",
@@ -543,8 +543,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [10.0, 20.0, 50.0],
         "decimals": 0,
         "default": 300.0,
-        "desc": "短暂遮挡或漏检时保持上一帧导引指令的时间；超过该时间后发送独立回中指令。",
-        "effect": "调大 → 能撑过更长瞬时遮挡，但彻底丢失时会按旧方向多飞一阵；调小 → 丢目标后更快回中保安全。",
+        "desc": "短暂遮挡或漏检时保持上一帧导引指令的时间。超时后释放俯仰和偏航，保留滚转。",
+        "effect": "调大延长旧指令的保持时间，调小会更早撤掉导引差模。",
     },
     {
         "id": "GUIDE_CAM_TILT_DEG",
@@ -587,7 +587,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [1],
         "decimals": 0,
         "default": 1,
-        "desc": "总开关：1 = 收到 H750 导引指令后自动接管舵面；0 = 全程仅跑滚转稳定环（纯滚转测试用）。",
+        "desc": "开启后收到 H750 跟踪指令时叠加俯仰和偏航。关闭后仅保留已启用的滚转环。",
         "effect": "首飞仅验证滚转稳定时可先关闭，确认稳后再打开。",
     },
     {
@@ -661,7 +661,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["f103"],
         "category": "control",
         "group": "guide_inner",
-        "label": "导引单路最大偏置",
+        "label": "三轴混控单路最大偏置",
         "unit": "µs",
         "codec": "int",
         "suffix": "",
@@ -672,7 +672,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [5, 15, 30],
         "decimals": 0,
         "default": 225,
-        "desc": "导引模式下单路舵机允许偏离中立点的最大脉宽（15 µs ≈ 1°，225 µs ≈ 15°）。",
+        "desc": "跟踪时每路总偏置上限。优先分配滚转，余量不足时等比缩小俯仰和偏航目标。",
         "effect": "调大 → 极限机动能力更强，但超 15° 气动阻力剧增且可能触机械限位；调小 → 更保守安全。",
     },
     {
@@ -714,8 +714,8 @@ PARAMETERS: List[Dict[str, Any]] = [
         "fine_steps": [10, 20, 50],
         "decimals": 0,
         "default": 100,
-        "desc": "超过该时间未收到新的 H750 DART_GUIDE 包则退出导引（切回滚转环或中立点）。",
-        "effect": "调大 → 容忍偶尔掉帧不误退出；调小 → H750 异常断联时更快回中保护。",
+        "desc": "超过该时间未收到新的跟踪包时撤掉俯仰和偏航，滚转保持工作。",
+        "effect": "调大可容忍更长的断流，调小可更快退出导引。心跳失联仍会强制回中。",
     },
     # ────────────────────────── 姿态与控制：滚转角度 PD ──────────────────────────
     {
@@ -725,7 +725,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "chips": ["f103"],
         "category": "control",
         "group": "roll_pid",
-        "label": "启用前段滚转控制",
+        "label": "启用全程滚转控制",
         "unit": "",
         "codec": "bool",
         "suffix": "",
@@ -737,7 +737,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "decimals": 0,
         "default": 1,
         "desc": "从确认发射的样本起积分 X 轴角速度，用四路共模偏置回到初始滚转姿态。",
-        "effect": "关闭后前段四路锁定中立点，仅在排查机械偏置时建议临时关闭。",
+        "effect": "关闭后全程不施加滚转共模。俯仰和偏航仍由导引开关控制。",
     },
     {
         "id": "F103_ROLL_ANGLE_KP_Q8",

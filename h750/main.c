@@ -27,7 +27,7 @@
 #include <string.h>
 #include <stdarg.h>
 
-#define DART_RECORDING_VERSION "2.5.0-green-ekf"
+#define DART_RECORDING_VERSION "2.6.0-green-ekf"
 
 extern int board_clock_start(void);
 extern int board_storage_start(void);
