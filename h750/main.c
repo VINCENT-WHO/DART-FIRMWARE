@@ -414,11 +414,16 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
             snprintf(ps, sizeof(ps), "%s%d.%d", pitch10 < 0 ? "-" : "",
                      (pitch10 < 0 ? -pitch10 : pitch10) / 10, (pitch10 < 0 ? -pitch10 : pitch10) % 10);
         }
-        int n = snprintf(line, sizeof(line), "%u,%ld,%u,%ld.%02lu,%ld.%02lu,%d,%s,%s\r\n",
+        /* 保留原八列。小点被跳变检查拒绝时，只记颜色证据，不冒充一次检出。 */
+        unsigned area = (unsigned)det.area_q8 >> 8;
+        int n = snprintf(line, sizeof(line), "%u,%ld,%u,%ld.%02lu,%ld.%02lu,%d,%s,%s,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
                          frame_index, (long)(time - start_us), det.found ? 1u : 0u,
                          (long)(cx >> 16), (unsigned long)(((uint32_t)cx & 0xFFFFu) * 100u >> 16),
                          (long)(cy >> 16), (unsigned long)(((uint32_t)cy & 0xFFFFu) * 100u >> 16),
-                         det.found ? det.radius : 0, ys, ps);
+                         det.found ? det.radius : 0, ys, ps,
+                         (unsigned)det.source, (unsigned)det.jump_blocked,
+                         (unsigned)det.peak_r, (unsigned)det.peak_g, (unsigned)det.peak_b,
+                         (unsigned)det.green_area_px, area - det.green_area_px, area);
         if (n < 0 || (unsigned)n >= sizeof(line) || write_exact(&detfile, line, (UINT)n) != FR_OK) failed = 1;
     }
     t4 = board_micros();
@@ -602,19 +607,22 @@ static void write_profile_info(FIL *info)
     }
     n = snprintf(text, sizeof(text),
         "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
-        "RGB识别：G>=%u；2G-R-B>=%u；绿色连通域像素数=%u..%u；搜索域内选最大区域。\r\n"
+        "RGB识别：G>=%u；2G-R-B>=%u；G-max(R,B)>=%u；原始绿色>=%u；最大面积=%u；封闭填孔=%u。\r\n"
+        "绿色或中值支持不足%u像素时，绿色峰值须过信噪比；最多连续漏%u帧时，距上次命中>%u像素拒绝。\r\n"
+        "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，每侧至少扩展%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
         (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
         (unsigned long)DART_CAMERA_EXPOSURE_NS,(unsigned long)camera_exposure_verified,
         (unsigned long)DART_CAMERA_GAIN_RAW,
-        DART_DET_G_MIN,2*DART_DET_GREEN_EXCESS_MIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
+        DART_DET_G_MIN,2*DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_SMALL_AREA_MIN,DART_DET_AREA_MAX,
+        DART_DET_FILL_HOLES,DART_DET_AREA_MIN,DART_DET_KEEP_MISSES,DART_DET_SMALL_JUMP_PX,
         (unsigned)DART_DET_ROI_MIN_PADDING);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
     uint32_t divisor_filter=filter_log.attempts ? filter_log.attempts : 1;
     n=snprintf(text,sizeof(text),
         "\r\n绿灯EKF：%s；模式=%s；x/y/vx/vy/s/ds；仅记录，不反馈ROI或控制。\r\n"
         "估计尝试=%lu；明细=%lu；容量丢弃=%lu；平均=%lu us；最大=%lu us；导出=%lu us；导出失败=%lu。\r\n"
-        "估计耗时独立计入TIMING末列及处理总计，不计入检测/绘图列。\r\n"
+        "估计耗时独立计入TIMING的EKF估计列及处理总计，不计入检测/绘图列。\r\n"
         "状态：等待=%lu；初始化=%lu；更新=%lu；仅预测=%lu；拒绝观测=%lu；丢失=%lu；重建=%lu；时间无效=%lu；数值重置=%lu。\r\n",
         filter_path,GREEN_FILTER_CALIBRATED_K>0 ? "已设置K，s单位1/m" : "未标定：K=首次面积，s为相对距离倒数",
         (unsigned long)filter_log.attempts,(unsigned long)filter_log.stored,(unsigned long)filter_log.dropped,
@@ -863,7 +871,8 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
         keepalive(); step = "OPEN DET"; if ((code = f_open(&detfile, det_path, FA_WRITE | FA_CREATE_NEW)) != FR_OK) goto fail;
         det_open = 1;
         keepalive(); step = "RESERVE DET"; if ((code = f_expand(&detfile, 64u * 1024u, 1)) != FR_OK) goto fail;
-        static const char det_header[] = "\xEF\xBB\xBF帧号,帧时刻us,检出,质心X_像素,质心Y_像素,半径_像素,视线偏航_deg,视线俯仰_deg\r\n";
+        static const char det_header[] = "\xEF\xBB\xBF帧号,帧时刻us,检出,质心X_像素,质心Y_像素,半径_像素,视线偏航_deg,视线俯仰_deg,"
+                                         "识别路径,拦截跳点,峰值R,峰值G,峰值B,原始绿色_px,补孔_px,测量面积_px\r\n";
         keepalive(); step = "WRITE DET HDR"; if ((code = write_exact(&detfile, det_header, (UINT)strlen(det_header))) != FR_OK) goto fail;
     }
     log_event("VERSION " DART_RECORDING_VERSION);
@@ -877,9 +886,9 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
             (unsigned long)DART_CAMERA_EXPOSURE_RAW,(unsigned long)camera_exposure_verified,
             (unsigned long)DART_CAMERA_GAIN_RAW);
         log_event(config);
-        snprintf(config,sizeof(config),"RGB g=%u excess=%u area=%u..%u largest roi=1.5 pad=%u",
-            DART_DET_G_MIN,DART_DET_GREEN_EXCESS_MIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
-            (unsigned)DART_DET_ROI_MIN_PADDING);
+        snprintf(config,sizeof(config),"RGB g=%u excess=%u margin=%u area=%u..%u pad=%u fill=%u",
+            DART_DET_G_MIN,DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
+            (unsigned)DART_DET_ROI_MIN_PADDING,DART_DET_FILL_HOLES);
         log_event(config);
     }
     if (camera_mode) log_event("JPEG " JPEG_ENCODER_BACKEND " quality=75 subsampling=420");

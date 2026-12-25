@@ -76,9 +76,9 @@ int main(void)
     printf("case3 large blob: found=%d area=%d\n", d.found, d.area_q8 >> 8);
     if (!d.found || (d.area_q8 >> 8) < 100) fail = 1;
 
-    /* 4) 白芯+绿边：默认关闭白芯并入，检查绿色边缘仍被检出。 */
+    /* 4) 白芯+绿边：6×5 外框，绿色边缘24像素，内部6像素必须全部计入。 */
     fill(20, 128, 128);
-    dot(200, 100, 1, 255, 128, 128);   /* 白芯 3x3 */
+    dot(200, 100, 1, 255, 128, 128);   /* YUYV 像素对取整后，两侧绿边之间余 2×3 白芯。 */
     {
         for (int dx = -2; dx <= 2; dx++) { dot(200 + dx, 100 - 2, 0, 200, 100, 70); dot(200 + dx, 100 + 2, 0, 200, 100, 70); }
         for (int dy = -1; dy <= 1; dy++) { dot(200 - 2, 100 + dy, 0, 200, 100, 70); dot(200 + 2, 100 + dy, 0, 200, 100, 70); }
@@ -86,7 +86,7 @@ int main(void)
     det_reset_tracking();
     green_detect(buf, &d);
     printf("case4 white core + green ring: found=%d area=%d\n", d.found, d.area_q8 >> 8);
-    if (!d.found || (d.area_q8 >> 8) < 20) fail = 1;
+    if (!d.found || d.green_area_px != 24 || (d.area_q8 >> 8) != 30) fail = 1;
 
     /* 5) 纯白斑（周围没有绿色） -> 不应并入，不应检出 */
     fill(20, 128, 128);

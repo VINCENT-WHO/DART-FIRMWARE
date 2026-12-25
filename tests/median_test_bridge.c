@@ -15,6 +15,10 @@ TEST_EXPORT int dart_test_median(uint8_t *mask, unsigned count,
                                   uint8_t *scratch, unsigned scratch_size)
 {
     if (!mask || !scratch || count != W * H || scratch_size != 3 * W) return -1;
-    median3(mask, (uint8_t (*)[W])scratch);
+#ifdef DART_DET_FILL_HOLES
+    median3_region(mask, (uint8_t (*)[W])scratch, &full_region, 0);
+#else
+    median3(mask, (uint8_t (*)[W])scratch); /* --source 指向旧版时 */
+#endif
     return 0;
 }

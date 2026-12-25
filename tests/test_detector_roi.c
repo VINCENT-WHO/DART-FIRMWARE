@@ -44,7 +44,13 @@ static void verify_pixels(void)
             }
             expected[y * W + x] = ones >= 5 ? 255 : 0;
         }
-        median3_region(guarded + 32, (uint8_t (*)[W])(row_guard + 32), &r);
+        unsigned support=0;
+        for (int y=r.y0;y<r.y1;++y) for (int x=r.x0;x<r.x1;++x)
+            support += expected[y*W+x] != 0;
+        unsigned votes=median3_region(guarded+32,(uint8_t (*)[W])(row_guard+32),&r,DART_DET_AREA_MIN);
+        assert(votes==(support<DART_DET_AREA_MIN ? support : DART_DET_AREA_MIN));
+        assert(!memcmp(guarded+32,original,sizeof(original)));
+        median3_region(guarded + 32, (uint8_t (*)[W])(row_guard + 32), &r, 0);
         for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
             int idx = y * W + x;
             assert(guarded[32 + idx] == (inside(&r,x,y) ? expected[idx] : original[idx]));
@@ -88,12 +94,8 @@ static dart_detection run(unsigned mode, int found, dart_detection_timing *timin
     uint32_t sum = 0; for (unsigned i = 0; i < DET_TIME_COUNT; ++i) sum += timing->stage_us[i];
     assert(sum == (tick_calls - 1) * 7);
     unsigned passes = mode == DET_SEARCH_FALLBACK ? 2 : 1;
-    /* 每遍至少重建掩膜一次；未检出目标时会再建一次用于小目标扫描，
-     * 而局部结果贴内边界触发回退时不重建。故只校验整数倍与上下界。 */
-    assert(timing->stage_us[DET_TIME_MASKS] % 7 == 0);
-    assert(timing->stage_us[DET_TIME_MASKS] >= passes * 7);
-    assert(timing->stage_us[DET_TIME_MASKS] <= 2 * passes * 7);
-    assert(timing->stage_us[DET_TIME_MEDIAN_GREEN] == passes * 7);
+    /* 即使没检出也只构建一次，回退时每个搜索域各一次。 */
+    assert(timing->stage_us[DET_TIME_MASKS] == passes * 7);
     return d;
 }
 static void verify_sequence(void)
@@ -105,14 +107,14 @@ static void verify_sequence(void)
     blank();green(82,82,10,10);green(200,120,20,20);
     d = run(DET_SEARCH_ROI,1,&t);
     assert(t.search_x == 70 && t.search_y == 70 && t.search_w == 30 && t.search_h == 30);
-    assert(d.box_x == 82 && d.box_y == 82 && d.area_q8 == 96*256); /* 框外更大目标不抢占 */
+    assert(d.box_x == 82 && d.box_y == 82 && d.area_q8 == 100*256); /* 框外更大目标不抢占 */
     blank();green(240,180,10,10); /* 快速移动到ROI外：当帧重新找到。 */
     d = run(DET_SEARCH_FALLBACK,1,&t);assert(d.box_x == 240 && d.box_y == 180);
     blank();d = run(DET_SEARCH_FALLBACK,0,&t);assert(!d.box_w && !d.center_x_q16);
     blank();run(DET_SEARCH_FULL,0,&t);
     green(80,80,10,10);run(DET_SEARCH_FULL,1,&t);
     blank();green(94,80,10,10); /* 局部可通过面积但被右边缘截断，必须取完整结果。 */
-    d = run(DET_SEARCH_FALLBACK,1,&t);assert(d.box_x == 94 && d.box_w == 10 && d.area_q8 == 96*256);
+    d = run(DET_SEARCH_FALLBACK,1,&t);assert(d.box_x == 94 && d.box_w == 10 && d.area_q8 == 100*256);
     det_reset_tracking();blank();green(0,0,10,10);run(DET_SEARCH_FULL,1,&t);
     d = run(DET_SEARCH_ROI,1,&t);assert(t.search_x == 0 && t.search_y == 0 && t.search_w == 20 && t.search_h == 20);
     assert(d.box_x == 0 && d.box_y == 0); /* 物理图像边缘无需回退 */
@@ -139,6 +141,43 @@ static void verify_small_target_motion(void)
             assert(t.search_w == sizes[s][0]+20 && t.search_h == sizes[s][1]+20);
             assert(after.box_x == 80+dx && after.box_y == 80+dy && after.area_q8 == before.area_q8);
         }
+}
+static void verify_jump_rejection(void)
+{
+    dart_detection_timing t; dart_detection d;
+    /* 合成 REC00023 #24→#27 的几何关系。假点刻意使用真绿，不能靠颜色过关。 */
+    det_reset_tracking(); blank(); green(190,166,2,3); run(DET_SEARCH_FULL,1,&t);
+    blank(); run(DET_SEARCH_FALLBACK,0,&t); run(DET_SEARCH_FULL,0,&t);
+    green(184,232,4,2);
+    frame[(232*W+184)*2]=frame[(233*W+184)*2]=frame[(233*W+187)*2]=0;
+    d=run(DET_SEARCH_FULL,0,&t);
+    assert(d.jump_blocked && d.source==DET_NONE && d.peak_g==255);
+    assert(!d.center_x_q16 && !d.center_y_q16 && !d.area_q8);
+    /* 另一个会话没有上次命中，确认这个点的面积和质心本来都能通过。 */
+    det_reset_tracking(); d=run(DET_SEARCH_FULL,1,&t);
+    assert(!d.jump_blocked && d.source==DET_WEAK && d.area_q8==5*256);
+    assert(d.center_x_q16==929*65536/5 && d.center_y_q16==1162*65536/5);
+
+    /* 4×3 原始面积12，但只有8个中值支持点，仍须拦截远跳；不能掩盖附近的2×2小灯。 */
+    det_reset_tracking(); blank(); green(190,166,2,3); run(DET_SEARCH_FULL,1,&t);
+    blank(); run(DET_SEARCH_FALLBACK,0,&t); run(DET_SEARCH_FULL,0,&t);
+    green(184,231,4,3); green(208,152,2,2);
+    d=run(DET_SEARCH_FULL,1,&t);
+    assert(d.jump_blocked && d.source==DET_WEAK && d.box_x==208 && d.box_y==152);
+    blank(); green(210,152,4,3); d=run(DET_SEARCH_ROI,1,&t);
+    assert(!d.jump_blocked && d.source==DET_WEAK && d.area_q8==12*256);
+
+    /* 等于门限允许；多偏1行即超出圆形门限。被拦截的点不更新历史。 */
+    det_reset_tracking(); blank(); green(80,80,2,2); run(DET_SEARCH_FULL,1,&t);
+    blank(); green(128,80,2,2); d=run(DET_SEARCH_FALLBACK,1,&t);
+    assert(!d.jump_blocked);
+    blank(); green(176,81,2,2);
+    for (unsigned i=0;i<=DART_DET_KEEP_MISSES;++i) {
+        d=run(i ? DET_SEARCH_FULL : DET_SEARCH_FALLBACK,0,&t);
+        assert(d.jump_blocked);
+    }
+    d=run(DET_SEARCH_FULL,1,&t); /* 超时后恢复不带历史的位置搜索。 */
+    assert(!d.jump_blocked && d.box_x==176);
 }
 static void verify_geometry(void)
 {
@@ -175,6 +214,7 @@ static void verify_geometry(void)
 int main(void)
 {
     verify_geometry(); verify_pixels(); verify_sequence(); verify_small_target_motion();
+    verify_jump_rejection();
     puts("PASS: ROI 1.5x/minimum 10px/clipping/small-target 8px motion/halo median/odd YUYV bounds/reacquire/reset/timing");
     return 0;
 }

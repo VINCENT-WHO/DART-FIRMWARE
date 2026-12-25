@@ -8,31 +8,26 @@
 /* 8位RGB：G阈值后，剔除白灰及没有绿色优势的像素。 */
 #define DART_DET_G_MIN 140
 #define DART_DET_GREEN_EXCESS_MIN 20  /* G-(R+B)/2 >= 20 */
+#define DART_DET_GREEN_MARGIN 8      /* G 还须分别高于 R、B，排除黄、青和单边偏色 */
 #define DART_DET_MEDIAN_KERNEL 3
-/* 面积为滤波后8连通域的绿色像素数，不含白色孔洞。
- * 当前取 10：降低进光量后光斑变小，需要更小的面积门槛；
- * 更小的目标（3~9 px）由中值前的峰值判据兜底。 */
+/* 按原始绿色证据筛选；填孔不能把小目标抬过信噪比或跳点门限。 */
 #define DART_DET_AREA_MIN 10u
-/* 中值后与原始掩膜兜底共用的连通域面积下限。未达 AREA_MIN 时仍需通过信噪比。 */
 #define DART_DET_SMALL_AREA_MIN 3u
-/* 峰值信噪比补充判据：面积不足 AREA_MIN 的候选，如果相对局部背景
- * 的峰值对比度足够大，也允许通过（用于远距离小光斑）。
- * 对比度 = 包围盒内最大 G - 环带背景均值；sigma 为环带标准差，下限 4。
+/* 只有当前连通域的原始绿色像素能提供峰值。
+ * 对比度 = 框内绿色像素最大 G - 环带背景均值；sigma 为环带标准差，下限 4。
  * 判据：对比度 >= DELTA 且 对比度 >= K*sigma。 */
 #define DART_DET_SNR_K 5
 #define DART_DET_SNR_DELTA 25
 #define DART_DET_SNR_SIGMA_FLOOR 4
 #define DART_DET_SNR_RING 6
-/* 白芯并入：中心过曝成白色时（R≈G≈B≈255）绿色判据只剩一圈细边，面积忽大忽小。
- * 把"亮度高、色度接近中性、且与绿色像素相邻"的像素并回绿色连通域，
- * 使面积恢复为整个光斑。只影响面积，不改变绿色阈值本身。 */
-#define DART_DET_WHITE_Y_MIN 200
-#define DART_DET_WHITE_CHROMA_MAX 24   /* |Cb-128| 与 |Cr-128| 都 <= 该值 */
-#define DART_DET_WHITE_PASSES 0        /* 0=不做白芯并入（避免把灯管吸成大目标） */
-#define DART_DET_WHITE_MARK 128u       /* 掩膜内的"白色候选"标记 */
+/* 仅填充被本连通域封闭的内部。0=仅统计原始绿色，不做向外吸白。 */
+#define DART_DET_FILL_HOLES 1
 #define DART_DET_AREA_MAX (DART_DET_PIXELS * 8u / 100u)
 /* ROI每侧至少扩展10像素；更大目标仍按原尺寸1/4扩展，最后裁到图像边界。 */
 #define DART_DET_ROI_MIN_PADDING 10
+/* 仅限制弱小候选；保留最近实测位置，不用预测点替代本帧观测。 */
+#define DART_DET_SMALL_JUMP_PX 48
+#define DART_DET_KEEP_MISSES 3u       /* 以实际处理帧计，非相机标称帧率 */
 /* 闸1：色度判据（新增，与原有条件相与）。真绿光 Cr 明显低于 128，白光≈128。
  * Cr = (p[..]-128)+128，即 YUV 中的 Cr 原始值；0 表示关闭该判据。 */
 #define DART_DET_CHROMA_CR_MAX 0      /* 0=关闭（真目标 Cr≈138，110 会全漏） */
@@ -46,8 +41,9 @@
 #define DART_DET_ASPECT_APPLIES(px) (1)
 #endif
 
+enum { DET_NONE, DET_SUPPORTED, DET_WEAK };
 /* 一次检测的结果；坐标为像素单位，原点在图像左上，X 向右、Y 向下。
- * 质心使用16位小数的定点信息（Q16），统计绿色连通域内像素。 */
+ * 质心使用16位小数的定点信息（Q16），统计原始轮廓及封闭内部。 */
 typedef struct {
     int found;          /* 1=检出主候选，0=本帧无目标 */
     int32_t center_x_q16;   /* 质心 X，Q16 定点（像素） */
@@ -55,15 +51,19 @@ typedef struct {
     int radius;         /* 黄圈半径由质心到包围盒最远角点计算，像素 */
     int box_x, box_y;   /* 外接矩形左上角，像素 */
     int box_w, box_h;   /* 外接矩形尺寸，像素 */
-    int32_t area_q8;    /* 绿色连通域像素数，Q8 定点 */
+    int32_t area_q8;    /* 测量面积（原始绿色 + 补入孔洞），Q8 定点 */
     int circularity_x500;  /* 兼容字段，RGB面积策略固定为0 */
     int green_fraction_x10000; /* 兼容字段，RGB面积策略固定为0 */
-    int32_t score_x10000;  /* 绿色像素数*10000，仅供调试 */
+    int32_t score_x10000;  /* 原始绿色像素数*10000，不按填充量加分 */
+    uint16_t green_area_px; /* 当前连通域的原始绿色像素数，不含补入部分 */
+    uint8_t source;        /* DET_NONE / DET_SUPPORTED / DET_WEAK */
+    uint8_t jump_blocked;  /* 最终搜索中是否拦截过远处小候选 */
+    uint8_t peak_r, peak_g, peak_b; /* 小目标原始绿色峰值；无命中时为被拦截的最亮样本，未测为0 */
 } dart_detection;
 
 /* 在 YUV422 帧上执行完整检测。返回 0 成功，非 0 参数错误。 */
 int green_detect(const uint8_t *yuv422, dart_detection *out);
-/* 单路跨帧ROI：新会话/换输入源时重置，下一帧全图搜索。
+/* 单路跨帧ROI与短时位置记忆：新会话/换输入源时重置，下一帧全图搜索。
  * 检出后按包围盒中心放大1.5倍且每侧至少扩10像素；越界直接裁边。
  * 局部丢失或触碰内部边界时当帧回退全图。 */
 void det_reset_tracking(void);
@@ -72,7 +72,7 @@ void det_reset_tracking(void);
  * 时钟由调用方提供（微秒、uint32_t回绕），算法本身仍不依赖HAL。 */
 enum {
     DET_TIME_INIT, DET_TIME_MASKS, DET_TIME_MEDIAN_GREEN, DET_TIME_SCAN,
-    DET_TIME_FLOOD, DET_TIME_AREA, DET_TIME_SCORE, DET_TIME_COUNT
+    DET_TIME_FLOOD, DET_TIME_AREA, DET_TIME_SCORE, DET_TIME_FILL, DET_TIME_COUNT
 };
 enum { DET_SEARCH_FULL, DET_SEARCH_ROI, DET_SEARCH_FALLBACK };
 typedef struct {

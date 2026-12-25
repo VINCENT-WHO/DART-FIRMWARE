@@ -94,6 +94,7 @@ run_module_test('test_guide_wire', 'h750/guidance.c', 'common/protocol.c', 'comm
 run_module_test('camera_slot_sim')
 run_module_test('test_guidance_kf')
 run_module_test('test_snr_synthetic', 'h750/green_detector.c')
+run_module_test('test_green_fill')
 for n in range(81):
     payload=bytes((i*31)%256 for i in range(n));assert decode(encode(19,n,payload))==(19,n,payload)
 assert signed_delta(50,0xfffffff0)==66
@@ -131,6 +132,7 @@ try:
 except ImportError:print('Pillow/OpenCV unavailable: skipped generated JPEG/AVI decode');avi_result='NOT RUN'
 report={'result':'PASS','c_randomized_cases':10000,'python_wire_lengths':81,'crc_corruption_and_truncated_tail':'PASS','timestamp_wrap_and_sync':'PASS','imu_gap_detection':'PASS','generated_avi_decode':avi_result,'record_profile_capacity_errors_csv_reset':'PASS','rgb_detection_area_centroid_input_unchanged_and_timing':'PASS','fixed_exposure_register_logic':'PASS','sliding_median_immutable_reference_and_guards':'PASS','hardware':'NOT RUN'}
 report['roi_bounds_halo_motion_reacquire_reset']='PASS'
+report['closed_green_fill_roi_and_moments']='PASS'
 report['green_ekf_model_covariance_time_missing_gate_log']='PASS'
 report['f103_modes_pwm_imu_timeouts_and_h750_continuous_stream_session']='PASS'
 report['vision_los_guidance_kf_and_f103_control_math']='PASS'

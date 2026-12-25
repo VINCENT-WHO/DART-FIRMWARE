@@ -44,9 +44,9 @@ int main(void)
 
     char text[RECORD_PROFILE_CSV_LINE_CAPACITY];
     assert(record_profile_csv_line(text, sizeof(text), 1, &p->rows[0]) > 0);
-    assert(!strcmp(text, "1,0,1234,25,10,20,30,40,107,132,8,0,400,1,2,3,4,5,6,7,17,25,31,43,2,7\r\n"));
+    assert(!strcmp(text, "1,0,1234,25,10,20,30,40,107,132,8,0,400,1,2,3,4,5,6,7,17,25,31,43,2,7,8\r\n"));
     assert(record_profile_csv_line(text, sizeof(text), 2, &p->rows[1]) > 0);
-    assert(!strcmp(text, "2,,1234,25,10,20,90,0,131,156,8,2,600,1,2,3,4,5,6,7,17,25,31,43,2,11\r\n"));
+    assert(!strcmp(text, "2,,1234,25,10,20,90,0,131,156,8,2,600,1,2,3,4,5,6,7,17,25,31,43,2,11,8\r\n"));
     unsigned columns = 1;
     for (const char *c = record_profile_csv_header; *c; ++c) if (*c == ',') columns++;
     assert(columns == 19 + DET_TIME_COUNT && !memcmp(record_profile_csv_header, "\xEF\xBB\xBF", 3));
@@ -66,7 +66,7 @@ int main(void)
     assert(p->attempts == RECORD_PROFILE_CAPACITY + 19);
     assert(p->result_count[PROFILE_ENCODE_ERROR] == RECORD_PROFILE_CAPACITY + 18);
     assert(p->rows[RECORD_PROFILE_CAPACITY - 1].append_cycles == 777);
-    assert(p->detection_sum[DET_TIME_SCORE] == (uint64_t)p->attempts * DET_TIME_COUNT);
+    assert(p->detection_sum[DET_TIME_FILL] == (uint64_t)p->attempts * DET_TIME_COUNT);
     assert(guarded.before == 0x12345678u && guarded.after == 0x9abcdef0u);
 
     /* 大累计值不允许退化成32位截断；reset必须允许同一上电周期第二个会话。 */
