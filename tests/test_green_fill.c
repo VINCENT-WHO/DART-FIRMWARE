@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 static uint8_t frame[W*H*2], saved[sizeof(frame)];
+static dart_detection_diag diag;
 static uint32_t ticks;
 static uint32_t fake_us(void) { return ++ticks; }
 static void blank(void)
@@ -34,6 +35,7 @@ static dart_detection run(unsigned mode, int found, int expect_fill)
     assert(t.search_mode == mode && d.found == found);
     assert(t.stage_us[DET_TIME_MASKS] == (mode == DET_SEARCH_FALLBACK ? 2u : 1u));
     assert((t.stage_us[DET_TIME_FILL] != 0) == expect_fill);
+    diag = t.diag;
     return d;
 }
 static void check_box(dart_detection d, int x, int y, int w, int h, int green)
@@ -73,6 +75,8 @@ static void check_frames(void)
     /* 超大封闭区域拒绝后，其内部独立候选仍能被找到。 */
     det_reset_tracking(); blank(); ring(0,0,100,100,20); ring(33,30,8,8,165);
     check_box(run(DET_SEARCH_FULL,1,1),33,30,8,8,64);
+    assert(diag.reason == DET_DIAG_HIT && diag.raw_px == 64 && diag.box_x == 33);
+    assert(diag.components == 2 && diag.rejected[DET_REJ_FILL_MAX] == 1);
     /* 原始仅8点的菱形，补完应有13点，不能借此跳过位置检查。 */
     blank(); for (int y=-2;y<=2;++y) for (int x=-2;x<=2;++x)
         if ((x<0?-x:x)+(y<0?-y:y)==2) pixel(200+x,150+y,165);
@@ -82,6 +86,29 @@ static void check_frames(void)
     /* 没有绿边的纯白斑，不运行填孔。 */
     det_reset_tracking(); blank(); for(int y=0;y<60;++y) for(int x=20;x<80;++x) pixel(x,y,255);
     run(DET_SEARCH_FULL,0,0);
+    assert(diag.reason == DET_DIAG_EMPTY && diag.bright_px == UINT16_MAX);
+
+    /* 独立构造先命中、两帧绿边开口、再闭合。局部与全图不能重复计数。 */
+    det_reset_tracking(); blank(); ring(100,90,6,6,255);
+    run(DET_SEARCH_FULL,1,1);
+    assert(diag.raw_px == 20 && diag.measured_px == 36 && diag.bright_px == UINT16_MAX);
+    blank(); ring(100,90,6,6,20);
+    for (int x=100;x<106;++x) pixel(x,90,20);
+    pixel(102,92,255); pixel(210,180,165);
+    for (unsigned i=0;i<2;++i) {
+        d = run(i ? DET_SEARCH_FULL : DET_SEARCH_FALLBACK,0,1);
+        assert(!d.area_q8 && !d.green_area_px && !d.box_w && !d.jump_blocked);
+        if (!i) assert(diag.roi_reason == DET_REJ_SPARSE);
+        assert(diag.reason == DET_REJ_SPARSE && diag.snr_status == DET_SNR_PASS);
+        assert(diag.components == 2 && diag.green_px == 15 && diag.bright_px == 1);
+        assert(diag.rejected[DET_REJ_TINY] == 1 && diag.rejected[DET_REJ_SPARSE] == 1);
+        assert(diag.raw_px == 14 && diag.measured_px == 14 && diag.support == 2);
+        assert(diag.box_x == 100 && diag.box_y == 91 && diag.box_w == 6 && diag.box_h == 5);
+    }
+    blank(); ring(100,90,6,6,255); run(DET_SEARCH_FULL,1,1);
+    assert(diag.reason == DET_DIAG_HIT && !diag.rejected[DET_REJ_SPARSE]);
+    det_reset_tracking(); blank(); ring(0,0,100,100,20); run(DET_SEARCH_FULL,0,1);
+    assert(diag.reason == DET_REJ_FILL_MAX && diag.raw_px == 396 && diag.measured_px == 10000);
 }
 
 /* 穷举 4×4 的全部 65536 种掩膜：从框外逐轮传播至稳定，不复用生产栈算法。 */

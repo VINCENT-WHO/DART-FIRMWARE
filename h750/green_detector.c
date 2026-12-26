@@ -262,7 +262,10 @@ static int sample_g(const uint8_t *frame, int x, int y, green_peak *peak)
     }
     return g;
 }
-static int snr_accept(const uint8_t *frame, int bx, int by, int bw, int bh, green_peak *peak)
+/* 保留原判定的整数统计；只对最终记入日志的候选计算显示用的均值和标准差。 */
+typedef struct { uint32_t n, sum; int64_t variance_n2; } snr_stats;
+static int snr_check(const uint8_t *frame, int bx, int by, int bw, int bh,
+                     green_peak *peak, snr_stats *stats)
 {
     int x0 = bx - DART_DET_SNR_RING, y0 = by - DART_DET_SNR_RING;
     int x1 = bx + bw + DART_DET_SNR_RING, y1 = by + bh + DART_DET_SNR_RING;
@@ -272,7 +275,7 @@ static int snr_accept(const uint8_t *frame, int bx, int by, int bw, int bh, gree
     if (y1 > H) y1 = H;
     for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x)
         if (green_mask[y*W+x] == COMPONENT) sample_g(frame, x, y, peak);
-    if (!peak->g) return 0;
+    if (!peak->g) return DET_SNR_NO_SAMPLE;
     int64_t sum = 0, sum2 = 0;
     uint32_t n = 0;
     for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
@@ -280,14 +283,16 @@ static int snr_accept(const uint8_t *frame, int bx, int by, int bw, int bh, gree
         int g = sample_g(frame, x, y, NULL);
         sum += g; sum2 += (int64_t)g * g; n++;
     }
-    if (!n) return 0;
+    if (!n) return DET_SNR_NO_SAMPLE;
     /* 保留分母 n，避免先取整均值把背景的亮度误差放大为噪声。
      * 两边都非负才能平方。即使按全图 76800 个 8 位样本和 K<=12 也不溢出 int64。 */
     int64_t contrast_n = (int64_t)peak->g * n - sum;
-    if (contrast_n < (int64_t)DART_DET_SNR_DELTA * n ||
-        contrast_n < (int64_t)DART_DET_SNR_K * DART_DET_SNR_SIGMA_FLOOR * n) return 0;
     int64_t variance_n2 = sum2 * n - sum * sum;
-    return contrast_n * contrast_n >= variance_n2 * DART_DET_SNR_K * DART_DET_SNR_K;
+    *stats = (snr_stats){n, (uint32_t)sum, variance_n2};
+    if (contrast_n < (int64_t)DART_DET_SNR_DELTA * n ||
+        contrast_n < (int64_t)DART_DET_SNR_K * DART_DET_SNR_SIGMA_FLOOR * n) return DET_SNR_CONTRAST;
+    return contrast_n * contrast_n >= variance_n2 * DART_DET_SNR_K * DART_DET_SNR_K
+        ? DET_SNR_PASS : DET_SNR_NOISE;
 }
 /* 两个坐标都在 320×240 内，Q16 的平方和使用 64 位。 */
 static int small_jump(int32_t x_q16, int32_t y_q16)
@@ -303,6 +308,9 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
                           const detection_region *roi, detection_clock *clock)
 {
     memset(out, 0, sizeof(*out));
+    dart_detection_diag *diag = clock->timing ? &clock->timing->diag : NULL;
+    if (diag) *diag = (dart_detection_diag){.reason = DET_DIAG_EMPTY, .bright_px = UINT16_MAX};
+    snr_stats selected = {0};
     timing_next(clock, DET_TIME_MASKS);
     build_green_mask(frame, roi);
     timing_next(clock, DET_TIME_SCAN);
@@ -313,24 +321,32 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         moments raw = flood_component(x, y, &box, roi);
         timing_next(clock, DET_TIME_AREA);
         int bx = box.x0, by = box.y0, bw = box.x1-bx, bh = box.y1-by;
-        if (raw.area < DART_DET_SMALL_AREA_MIN || raw.area > DART_DET_AREA_MAX)
-            goto candidate_done;
+        unsigned reason = DET_DIAG_EMPTY, support = 0, snr = DET_SNR_OFF;
+        green_peak peak = {0};
+        snr_stats stats = {0};
+        moments measured = {0};
+        if (raw.area < DART_DET_SMALL_AREA_MIN) { reason = DET_REJ_TINY; goto candidate_done; }
+        if (raw.area > DART_DET_AREA_MAX) { reason = DET_REJ_RAW_MAX; goto candidate_done; }
 #if DART_DET_ASPECT_MAX
         if (DART_DET_ASPECT_APPLIES(raw.area) &&
-            (bw >= DART_DET_ASPECT_MAX*bh || bh >= DART_DET_ASPECT_MAX*bw)) goto candidate_done;
+            (bw >= DART_DET_ASPECT_MAX*bh || bh >= DART_DET_ASPECT_MAX*bw)) {
+            reason = DET_REJ_ASPECT; goto candidate_done;
+        }
 #endif
         /* 小光斑直接走严格路径。较大的稀疏绿边也不能靠补白绕开弱点保护。 */
-        unsigned support = 0;
         if (raw.area >= DART_DET_AREA_MIN) {
             timing_next(clock, DET_TIME_MEDIAN_GREEN);
             support = median3_region(green_mask, med_rows_a, &box, DART_DET_AREA_MIN);
             timing_next(clock, DET_TIME_AREA);
         }
         int weak = support < DART_DET_AREA_MIN;
-        green_peak peak = {0};
-        if (weak && !snr_accept(frame, bx, by, bw, bh, &peak)) goto candidate_done;
+        if (weak) {
+            snr = snr_check(frame, bx, by, bw, bh, &peak, &stats);
+            if (snr != DET_SNR_PASS) { reason = DET_REJ_SNR; goto candidate_done; }
+        }
         if (weak && small_jump((int32_t)((raw.sx << 16) / raw.area),
                                 (int32_t)((raw.sy << 16) / raw.area))) {
+            reason = DET_REJ_JUMP;
             out->jump_blocked = 1;
             /* 未选中任何目标时保留被拦截点中最亮的绿色样本，绝不输出其坐标。 */
             if (!out->found && peak.g > out->peak_g) {
@@ -339,17 +355,18 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
             goto candidate_done;
         }
         if (raw.area <= out->green_area_px) goto candidate_done;
-        moments measured = raw;
+        measured = raw;
         if (DART_DET_FILL_HOLES && bw >= 3 && bh >= 3 && raw.area < (uint32_t)(bw*bh)) {
             timing_next(clock, DET_TIME_FILL);
             measured = fill_enclosed(&box);
             timing_next(clock, DET_TIME_AREA);
         }
-        if (measured.area > DART_DET_AREA_MAX) goto candidate_done;
+        if (measured.area > DART_DET_AREA_MAX) { reason = DET_REJ_FILL_MAX; goto candidate_done; }
         /* 无孔的稀疏长链不能因为绕过破坏性中值而变成大目标。 */
         if (raw.area >= DART_DET_AREA_MIN && support < DART_DET_SMALL_AREA_MIN &&
-            measured.area == raw.area) goto candidate_done;
+            measured.area == raw.area) { reason = DET_REJ_SPARSE; goto candidate_done; }
         timing_next(clock, DET_TIME_SCORE);
+        reason = DET_DIAG_HIT;
         out->found = 1;
         out->source = weak ? DET_WEAK : DET_SUPPORTED;
         out->green_area_px = (uint16_t)raw.area;
@@ -365,12 +382,45 @@ static void detect_region(const uint8_t *frame, dart_detection *out,
         int dy = cy - by > by + bh - 1 - cy ? cy - by : by + bh - 1 - cy;
         out->radius = (int)sqrtf((float)(dx * dx + dy * dy)) + 4;
 candidate_done:
+        if (diag) {
+            diag->components++;
+            diag->green_px += raw.area;
+            if (reason < DET_REJ_COUNT && diag->rejected[reason] < UINT8_MAX)
+                diag->rejected[reason]++;
+            /* 命中跟随实际胜者；未命中保留原始绿色最多的拒绝域，同面积取先到者。
+             * 不把排名靠后的合格域算作拒绝，也不把拒绝域写进 dart_detection。 */
+            if (reason == DET_DIAG_HIT || (!out->found && raw.area > diag->raw_px)) {
+                diag->reason = (uint8_t)reason;
+                diag->box_x = (uint16_t)bx; diag->box_y = (uint8_t)by;
+                diag->box_w = (uint16_t)bw; diag->box_h = (uint8_t)bh;
+                diag->raw_px = raw.area; diag->measured_px = measured.area;
+                diag->support = (uint8_t)support; diag->peak_g = peak.g;
+                diag->snr_status = (uint8_t)snr; selected = stats;
+            }
+        }
         /* 还原框内其余未处理候选，只清掉本次临时位。 */
         for (int yy = by; yy < box.y1; ++yy) for (int xx = bx; xx < box.x1; ++xx)
             green_mask[yy*W+xx] &= RAW_GREEN;
         timing_next(clock, DET_TIME_SCAN);
     }
+    if (diag && selected.n) {
+        diag->bg_mean = (uint8_t)((selected.sum + selected.n / 2) / selected.n);
+        diag->bg_sigma = (uint8_t)(sqrtf((float)selected.variance_n2) / selected.n + 0.5f);
+    }
 }
+
+/* 仅在短时失检时读取上一实测位置周围33×33的原始Y，不扫描第二遍全图。
+ * 高亮不等于绿色或过曝；这里只提供与视频对照的亮度证据。 */
+static uint16_t nearby_bright_pixels(const uint8_t *frame)
+{
+    int cx = last_hit.x_q16 >> 16, cy = last_hit.y_q16 >> 16;
+    uint16_t count = 0;
+    for (int y = cy > 16 ? cy - 16 : 0; y <= cy + 16 && y < H; ++y)
+        for (int x = cx > 16 ? cx - 16 : 0; x <= cx + 16 && x < W; ++x)
+            count += frame[(y * W + x) * 2] >= 245;
+    return count;
+}
+
 int green_detect(const uint8_t *frame, dart_detection *out)
 {
     return green_detect_profiled(frame, out, NULL, NULL);
@@ -392,9 +442,13 @@ int green_detect_profiled(const uint8_t *frame, dart_detection *out,
     detect_region(frame, out, &roi, &clock);
     if (local && (!out->found || box_touches_inner_edge(out, &roi))) {
         /* 目标丢失或局部结果可能被裁断，当帧重新完整搜索；仅计一次帧数。 */
+        unsigned roi_reason = out->found ? DET_DIAG_EDGE : (timing ? timing->diag.reason : DET_DIAG_EMPTY);
         if (timing) timing->search_mode = DET_SEARCH_FALLBACK;
         detect_region(frame, out, &full_region, &clock);
+        if (timing) timing->diag.roi_reason = (uint8_t)roi_reason;
     }
+    if (timing && !out->found && last_hit.valid)
+        timing->diag.bright_px = nearby_bright_pixels(frame);
     next_region = out->found ? expand_box(out) : full_region;
     if (out->found) {
         last_hit.x_q16 = out->center_x_q16;

@@ -110,11 +110,13 @@ static void verify_sequence(void)
     assert(d.box_x == 82 && d.box_y == 82 && d.area_q8 == 100*256); /* 框外更大目标不抢占 */
     blank();green(240,180,10,10); /* 快速移动到ROI外：当帧重新找到。 */
     d = run(DET_SEARCH_FALLBACK,1,&t);assert(d.box_x == 240 && d.box_y == 180);
+    assert(t.diag.roi_reason == DET_DIAG_EMPTY && t.diag.reason == DET_DIAG_HIT);
     blank();d = run(DET_SEARCH_FALLBACK,0,&t);assert(!d.box_w && !d.center_x_q16);
     blank();run(DET_SEARCH_FULL,0,&t);
     green(80,80,10,10);run(DET_SEARCH_FULL,1,&t);
     blank();green(94,80,10,10); /* 局部可通过面积但被右边缘截断，必须取完整结果。 */
     d = run(DET_SEARCH_FALLBACK,1,&t);assert(d.box_x == 94 && d.box_w == 10 && d.area_q8 == 100*256);
+    assert(t.diag.roi_reason == DET_DIAG_EDGE && t.diag.green_px == 100 && t.diag.components == 1);
     det_reset_tracking();blank();green(0,0,10,10);run(DET_SEARCH_FULL,1,&t);
     d = run(DET_SEARCH_ROI,1,&t);assert(t.search_x == 0 && t.search_y == 0 && t.search_w == 20 && t.search_h == 20);
     assert(d.box_x == 0 && d.box_y == 0); /* 物理图像边缘无需回退 */
@@ -152,6 +154,8 @@ static void verify_jump_rejection(void)
     frame[(232*W+184)*2]=frame[(233*W+184)*2]=frame[(233*W+187)*2]=0;
     d=run(DET_SEARCH_FULL,0,&t);
     assert(d.jump_blocked && d.source==DET_NONE && d.peak_g==255);
+    assert(t.diag.reason == DET_REJ_JUMP && t.diag.rejected[DET_REJ_JUMP] == 1);
+    assert(t.diag.snr_status == DET_SNR_PASS && t.diag.raw_px == 5 && !t.diag.measured_px);
     assert(!d.center_x_q16 && !d.center_y_q16 && !d.area_q8);
     /* 另一个会话没有上次命中，确认这个点的面积和质心本来都能通过。 */
     det_reset_tracking(); d=run(DET_SEARCH_FULL,1,&t);

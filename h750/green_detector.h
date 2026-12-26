@@ -75,10 +75,27 @@ enum {
     DET_TIME_FLOOD, DET_TIME_AREA, DET_TIME_SCORE, DET_TIME_FILL, DET_TIME_COUNT
 };
 enum { DET_SEARCH_FULL, DET_SEARCH_ROI, DET_SEARCH_FALLBACK, DET_SEARCH_SKIPPED };
+/* 仅供内录，不参与候选排序和跨帧记忆。回退时只统计最终全图，另存局部回退原因。 */
+enum {
+    DET_REJ_TINY, DET_REJ_RAW_MAX, DET_REJ_ASPECT, DET_REJ_SNR, DET_REJ_JUMP,
+    DET_REJ_FILL_MAX, DET_REJ_SPARSE, DET_REJ_COUNT,
+    DET_DIAG_EMPTY, DET_DIAG_HIT, DET_DIAG_EDGE
+};
+enum { DET_SNR_OFF, DET_SNR_PASS, DET_SNR_NO_SAMPLE, DET_SNR_CONTRAST, DET_SNR_NOISE };
+typedef struct {
+    uint32_t green_px, raw_px, measured_px; /* 搜索域总绿点、代表域绿点、填孔后面积（未到该步为0） */
+    uint16_t components, box_x, box_w;
+    uint16_t bright_px; /* 漏检时上次命中附近的高亮点数；UINT16_MAX=未采样 */
+    uint8_t box_y, box_h, support, peak_g, bg_mean, bg_sigma;
+    uint8_t reason, roi_reason, snr_status;
+    uint8_t rejected[DET_REJ_COUNT]; /* 每类饱和于255；同帧可有多个不同原因 */
+} dart_detection_diag;
+
 typedef struct {
     uint32_t stage_us[DET_TIME_COUNT];
     uint16_t search_x, search_y, search_w, search_h; /* 本帧最初搜索框，全图坐标 */
     uint32_t search_mode; /* 0全图，1局部，2局部后回退全图，3未启动 */
+    dart_detection_diag diag;
 } dart_detection_timing;
 int green_detect_profiled(const uint8_t *yuv422, dart_detection *out,
                           dart_detection_timing *timing, uint32_t (*now_us)(void));

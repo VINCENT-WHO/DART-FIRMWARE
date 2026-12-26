@@ -24,11 +24,19 @@ int main(void)
     row.detection.search_x = 17; row.detection.search_y = 25;
     row.detection.search_w = 31; row.detection.search_h = 43;
     row.detection.search_mode = DET_SEARCH_FALLBACK;
+    row.detection.diag = (dart_detection_diag){
+        .reason=DET_REJ_SPARSE, .roi_reason=DET_REJ_SPARSE, .green_px=16, .components=2,
+        .box_x=180, .box_y=75, .box_w=6, .box_h=5, .raw_px=14, .measured_px=14,
+        .support=2, .snr_status=DET_SNR_PASS, .peak_g=250, .bg_mean=40, .bg_sigma=15,
+        .bright_px=7, .rejected={[DET_REJ_TINY]=1, [DET_REJ_SPARSE]=1}
+    };
     row.filter_us=7;row.total_us+=7;
     assert(record_profile_append(p, &row) == 0);
     record_profile_note_cycles(p, 0, 400);
     assert(p->rows[0].append_cycles == 400);
     row.result = PROFILE_ENCODE_ERROR; row.avi_index = UINT32_MAX;
+    row.detection.diag = (dart_detection_diag){.reason=DET_DIAG_EMPTY,
+        .roi_reason=DET_DIAG_EDGE, .bright_px=UINT16_MAX};
     row.stage_us[2] = 90; row.stage_us[3] = 0; row.filter_us=11;row.total_us = 131;
     assert(record_profile_append(p, &row) == 1);
     record_profile_note_cycles(p, 1, 600);
@@ -44,12 +52,20 @@ int main(void)
 
     char text[RECORD_PROFILE_CSV_LINE_CAPACITY];
     assert(record_profile_csv_line(text, sizeof(text), 1, &p->rows[0]) > 0);
-    assert(!strcmp(text, "1,0,1234,25,10,20,30,40,107,132,8,0,400,1,2,3,4,5,6,7,17,25,31,43,2,7,8\r\n"));
+    assert(!strcmp(text, "1,0,1234,25,10,20,30,40,107,132,8,0,400,1,2,3,4,5,6,7,17,25,31,43,2,7,8,"
+        "SPARSE,SPARSE,16,2,180,75,6,5,14,14,2,PASS,250,40,15,7,1,0,0,0,0,0,1\r\n"));
     assert(record_profile_csv_line(text, sizeof(text), 2, &p->rows[1]) > 0);
-    assert(!strcmp(text, "2,,1234,25,10,20,90,0,131,156,8,2,600,1,2,3,4,5,6,7,17,25,31,43,2,11,8\r\n"));
+    assert(!strcmp(text, "2,,1234,25,10,20,90,0,131,156,8,2,600,1,2,3,4,5,6,7,17,25,31,43,2,11,8,"
+        "NO_GREEN,EDGE,0,0,0,0,0,0,0,0,0,OFF,0,0,0,,0,0,0,0,0,0,0\r\n"));
     unsigned columns = 1;
     for (const char *c = record_profile_csv_header; *c; ++c) if (*c == ',') columns++;
-    assert(columns == 19 + DET_TIME_COUNT && !memcmp(record_profile_csv_header, "\xEF\xBB\xBF", 3));
+    assert(columns == 50 && !memcmp(record_profile_csv_header, "\xEF\xBB\xBF", 3));
+    record_profile_row skipped = {0};
+    skipped.detection.search_mode = DET_SEARCH_SKIPPED;
+    assert(record_profile_csv_line(text, sizeof(text), 3, &skipped) > 0);
+    assert(strstr(text, ",SKIP,,") && strstr(text, ",OFF,0,0,0,,"));
+    skipped.detection.search_mode = DET_SEARCH_FULL; skipped.result = PROFILE_PROCESS_ERROR;
+    assert(record_profile_csv_line(text, sizeof(text), 4, &skipped) > 0 && strstr(text, ",ERROR,,"));
     assert(record_profile_csv_line(text, 4, 2, &p->rows[1]) >= 4);
     assert(text[3] == '\0');
 
@@ -86,6 +102,10 @@ int main(void)
     /* 最长数字行仍必须完整写入导出缓冲。 */
     memset(&row, 0xff, sizeof(row));
     row.avi_index = UINT32_MAX - 1;
+    row.detection.search_mode = DET_SEARCH_FALLBACK;
+    row.detection.diag.reason = row.detection.diag.roi_reason = DET_DIAG_EMPTY;
+    row.detection.diag.snr_status = DET_SNR_NO_SAMPLE;
+    row.detection.diag.bright_px = UINT16_MAX - 1;
     int length = record_profile_csv_line(text, sizeof(text), UINT32_MAX, &row);
     assert(length > 0 && (size_t)length < sizeof(text));
     assert(text[length - 2] == '\r' && text[length - 1] == '\n');

@@ -616,10 +616,13 @@ static void write_profile_info(FIL *info)
             (unsigned long)frame_profile.detection_max[i]);
         if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info, text, (UINT)n) != FR_OK) failed = 1;
     }
+    unsigned kq100 = (unsigned)(GUIDE_KQ * 100.0f + 0.5f);
     n = snprintf(text, sizeof(text),
         "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
         "RGB识别：G>=%u；2G-R-B>=%u；G-max(R,B)>=%u；原始绿色>=%u；最大面积=%u；封闭填孔=%u。\r\n"
         "绿色或中值支持不足%u像素时，绿色峰值须过信噪比；最多连续漏%u帧时，距上次命中>%u像素拒绝。\r\n"
+        "TIMING诊断v1：命中记实际选中域，漏检记原始绿点最多的拒绝域；各类拒绝计数仅含最终搜索，255表示至少255。\r\n"
+        "漏检高亮列：上次命中中心±16像素内Y>=245的点数，空白为未测。SNR：对比度>=%u且>=%u倍标准差（下限%u）；长宽比阈值=%u。Kq=%u.%02u /s。\r\n"
         "视觉启动：帧完成相对触发>=%lu us；此前仅录像，DETECT路径=3、TIMING搜索模式=3、FILTER状态=9。\r\n"
         "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，每侧至少扩展%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
@@ -628,6 +631,8 @@ static void write_profile_info(FIL *info)
         (unsigned long)DART_CAMERA_GAIN_RAW,
         DART_DET_G_MIN,2*DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_SMALL_AREA_MIN,DART_DET_AREA_MAX,
         DART_DET_FILL_HOLES,DART_DET_AREA_MIN,DART_DET_KEEP_MISSES,DART_DET_SMALL_JUMP_PX,
+        DART_DET_SNR_DELTA,DART_DET_SNR_K,DART_DET_SNR_SIGMA_FLOOR,DART_DET_ASPECT_MAX,
+        kq100 / 100u, kq100 % 100u,
         (unsigned long)guide_vision_start_us(automatic), (unsigned)DART_DET_ROI_MIN_PADDING);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
     uint32_t skipped = filter_log.status_count[GF_SKIPPED];
