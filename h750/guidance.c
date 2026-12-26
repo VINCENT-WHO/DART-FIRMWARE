@@ -2,7 +2,7 @@
 #include <math.h>
 #include <string.h>
 
-/* 两状态卡尔曼（角度/速率，或距离/径向速度），H=[1,0]，过程噪声取常量。 */
+/* 两状态卡尔曼（俯仰/回退偏航视线角，或距离/径向速度），H=[1,0]，过程噪声取常量。 */
 typedef struct { float x0, x1; float p00, p01, p11; } kf2;
 
 static void kf2_init(kf2 *k, float p0, float p1)
@@ -37,12 +37,39 @@ static void kf2_update(kf2 *k, float meas, float r)
     k->p00 *= scale;
 }
 
+/* 变步长二阶 α-β 水平惯性视线角速率观测器（方案 A 外围滤波） */
+typedef struct {
+    uint8_t  state;          /* GUIDE_AB_* */
+    uint8_t  reject_cnt;
+    uint8_t  frozen;
+    uint8_t  have_unwrap;
+    float    lam_hat;        /* deg，右正连续展开 */
+    float    lam_dot_hat;    /* deg/s，右正 */
+    float    last_unwrap;    /* 上一次展开后的观测角，防止 ±180° 跳变 */
+    uint32_t last_cap_us;    /* 上一次被采信有效帧的 since_trigger_us */
+} pn_ab_observer;
+
 /* 各通道的滤波器与内部状态 */
 static kf2 k_los_yaw, k_los_pitch, k_range;
 static float los_lp[2];          /* 视线角低通状态（rad） */
 static uint32_t lost_us;         /* 连续丢目标累计时间 */
+static pn_ab_observer pn_obs;
 
 static int primed, range_primed;
+
+static float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static float unwrap_deg(float raw_deg, float ref_deg)
+{
+    float d = raw_deg - ref_deg;
+    while (d > 180.0f) d -= 360.0f;
+    while (d < -180.0f) d += 360.0f;
+    return ref_deg + d;
+}
+
 void guide_reset(guide_state *g)
 {
     memset(g, 0, sizeof(*g));
@@ -53,36 +80,114 @@ void guide_reset(guide_state *g)
     lost_us = 0;
     primed = 0;
     range_primed = 0;
+    memset(&pn_obs, 0, sizeof(pn_obs));
 }
 
-static float clampf(float v, float lo, float hi)
+/* 更新变步长 α-β 惯性视线观测器；返回本帧是否被残差门限拒收。 */
+static uint8_t pn_ab_step(pn_ab_observer *o, int found, float lam_raw_deg,
+                          float area_px2, uint32_t cap_us, uint32_t miss_us,
+                          float *lam_unwrapped_out)
 {
-    return v < lo ? lo : (v > hi ? hi : v);
+    uint8_t rejected = 0;
+
+    /* 末段冻结：进入撞击前约 60 ms（时间或近距面积越阈）锁存冻结标志。 */
+    if (!o->frozen) {
+        if (cap_us >= GUIDE_PN_FREEZE_US ||
+            (found && cap_us >= GUIDE_START_US && area_px2 >= GUIDE_PN_FREEZE_AREA_PX2)) {
+            o->frozen = 1;
+        }
+    }
+
+    float lam_meas = lam_raw_deg;
+    if (found) {
+        if (o->have_unwrap) lam_meas = unwrap_deg(lam_raw_deg, o->last_unwrap);
+        o->last_unwrap = lam_meas;
+        o->have_unwrap = 1;
+    }
+    if (lam_unwrapped_out) *lam_unwrapped_out = found ? lam_meas : o->lam_hat;
+
+    if (o->frozen) {
+        /* 冻结期保持 λ̇_hat 不更新，防止近距 1/R 发散与视差打满舵。 */
+        return 0;
+    }
+
+    if (found) {
+        if (o->state == GUIDE_AB_UNINIT) {
+            o->lam_hat = lam_meas;
+            o->lam_dot_hat = 0.0f;
+            o->last_cap_us = cap_us;
+            o->reject_cnt = 0;
+            o->state = GUIDE_AB_INIT1;
+        } else {
+            uint32_t d_us = cap_us - o->last_cap_us;
+            float dt_v = (float)d_us * 1e-6f;
+            if (dt_v > 0.25f) {
+                /* 间隔过长，重新初始化避免跨大缺口虚假差分。 */
+                o->lam_hat = lam_meas;
+                o->lam_dot_hat = 0.0f;
+                o->last_cap_us = cap_us;
+                o->reject_cnt = 0;
+                o->state = GUIDE_AB_INIT1;
+            } else if (dt_v > 0.005f) {
+                if (o->state == GUIDE_AB_INIT1) {
+                    o->lam_dot_hat = clampf((lam_meas - o->lam_hat) / dt_v,
+                                            -GUIDE_PN_INIT_LD_MAX_DPS, GUIDE_PN_INIT_LD_MAX_DPS);
+                    o->lam_hat = lam_meas;
+                    o->last_cap_us = cap_us;
+                    o->reject_cnt = 0;
+                    o->state = GUIDE_AB_RUNNING;
+                } else {
+                    float lam_pred = o->lam_hat + o->lam_dot_hat * dt_v;
+                    float res = lam_meas - lam_pred;
+                    if (fabsf(res) <= GUIDE_PN_RES_GATE_DEG) {
+                        o->lam_hat = lam_pred + GUIDE_PN_AB_ALPHA * res;
+                        o->lam_dot_hat = clampf(o->lam_dot_hat + (GUIDE_PN_AB_BETA / dt_v) * res,
+                                                -GUIDE_PN_LD_MAX_DPS, GUIDE_PN_LD_MAX_DPS);
+                        o->reject_cnt = 0;
+                        o->last_cap_us = cap_us;
+                    } else {
+                        rejected = 1;
+                        if (++o->reject_cnt >= GUIDE_PN_REJECT_RESET) {
+                            o->lam_hat = lam_meas;
+                            o->lam_dot_hat = 0.0f;
+                            o->reject_cnt = 0;
+                            o->last_cap_us = cap_us;
+                            o->state = GUIDE_AB_INIT1;
+                        }
+                    }
+                }
+            }
+        }
+    } else if (o->state == GUIDE_AB_RUNNING) {
+        /* 丢帧滑行：短缺帧轻度衰减保持，连续超过 150 ms 加速平滑衰减归零。 */
+        float decay = (miss_us > GUIDE_PN_DECAY_START_US) ? GUIDE_PN_DECAY_FAST : GUIDE_PN_MISS_DECAY;
+        o->lam_dot_hat *= decay;
+    }
+
+    return rejected;
 }
 
 int guide_step(guide_state *g)
 {
-    /* 即使其他调用者直接送入早期观测，也不推进视线角、距离或丢失计时。 */
+    /* 即使其他调用者直接送入早期观测，也不推进视线角、距离、α-β 或丢失计时。 */
     if (g->since_trigger_us < guide_vision_start_us(1)) {
         g->active = 0;
+        g->use_pn = GUIDE_YAW_MODE_PN_ACCEL ? 1 : 0;
         return 0;
     }
     float dt = (float)g->dt_us * 1e-6f;
     if (dt < 0.005f) dt = 0.005f;
     if (dt > 0.060f) dt = 0.060f;
 
-
-    /* 先做预测，再按本帧是否有测量做更新。 */
+    /* 预测两状态卡尔曼（俯仰、距离及回退偏航） */
     kf2_predict(&k_los_yaw, dt, GUIDE_LOS_Q_ACC);
     kf2_predict(&k_los_pitch, dt, GUIDE_LOS_Q_ACC);
     kf2_predict(&k_range, dt, GUIDE_RANGE_Q_ACC);
 
     if (g->found) {
         const float d2r = 0.0174532925f;
-        /* 视线角：相机光轴相对镖体有固定俯仰安装角，先扣掉。 */
         float yaw = g->yaw_deg * d2r;
         float pitch = (g->pitch_deg - GUIDE_CAM_TILT_DEG) * d2r;
-        /* 一阶低通去噪：alpha = dt / (tau + dt)，时间常数 GUIDE_LOS_LP_MS。 */
         if (!primed) {
             los_lp[0] = yaw; los_lp[1] = pitch;
             k_los_yaw.x0 = yaw; k_los_yaw.x1 = 0.0f;
@@ -102,7 +207,7 @@ int guide_step(guide_state *g)
         if (area > GUIDE_AREA_MIN && area < GUIDE_AREA_MAX) {
             float r = powf(GUIDE_K_A / area, 1.0f / GUIDE_P_R);
             if (r > GUIDE_RANGE_MIN && r < GUIDE_RANGE_MAX) {
-                if (!range_primed) {                    /* 首次有效测量：直接置位 */
+                if (!range_primed) {
                     k_range.x0 = r; k_range.x1 = 0.0f;
                     k_range.p00 = GUIDE_RANGE_R; k_range.p01 = 0.0f; k_range.p11 = 100.0f;
                     range_primed = 1;
@@ -113,44 +218,81 @@ int guide_step(guide_state *g)
         }
     }
 
-    g->range_m = k_range.x0;
-    /* 径向速度 x1：接近时为正（距离减小 → x1 = -dr/dt，卡尔曼里 x1 是 dr/dt） */
-    g->vc_mps = -k_range.x1;
-    g->los_rate_yaw = k_los_yaw.x1;
-    g->los_rate_pitch = k_los_pitch.x1;
+    /* 方案 A 偏航变步长 α-β 惯性视线观测器：自 0.70 s 视觉启动起同步预热。 */
+    uint32_t next_lost_us = g->found ? 0u : (lost_us + g->dt_us);
+    float lam_input_deg = g->los_inertial_valid ? g->los_horiz_deg : g->yaw_deg;
+    float lam_unwrapped = 0.0f;
+    uint8_t rejected = pn_ab_step(&pn_obs, g->found, lam_input_deg, g->area_px2,
+                                  g->since_trigger_us, next_lost_us, &lam_unwrapped);
 
-    /* 视觉已启动，但到达接管时间之前只滤波，不出指令（包括释放）。 */
+    const float d2r = 0.0174532925f;
+    const float r2d = 57.2957795f;
+    g->range_m = k_range.x0;
+    g->vc_mps = -k_range.x1;
+    g->los_rate_pitch = k_los_pitch.x1;
+    g->lam_meas_deg = lam_unwrapped;
+    g->lam_hat_deg = pn_obs.lam_hat;
+    g->lam_dot_hat_dps = pn_obs.lam_dot_hat;
+    g->ab_state = pn_obs.frozen ? GUIDE_AB_FROZEN : pn_obs.state;
+    g->pn_frozen = pn_obs.frozen;
+    g->pn_rejected = rejected;
+    g->los_rate_yaw = GUIDE_YAW_MODE_PN_ACCEL ? (pn_obs.lam_dot_hat * d2r) : k_los_yaw.x1;
+    g->use_pn = GUIDE_YAW_MODE_PN_ACCEL ? 1 : 0;
+
+    /* 视觉已启动，但到达接管时间之前只预热滤波，不出指令（包括释放）。 */
     if (g->since_trigger_us < GUIDE_START_US) {
         g->active = 0;
+        g->ay_cmd_mps2 = 0.0f;
+        g->ay_cmd_mmps2 = 0;
         return 0;
     }
 
-    /* 只保持实际下发过的跟踪指令。未锁定或超时后持续释放导引。 */
     if (!g->found) {
-        lost_us += g->dt_us;
+        lost_us = next_lost_us;
         if (!g->active || g->release || lost_us > (uint32_t)(GUIDE_LOST_HOLD_MS * 1000.0f)) {
             g->release = 1;
             g->w10[0] = 0; g->w10[1] = 0;
             g->w_ref_yaw = g->w_ref_pitch = 0.0f;
+            g->ay_cmd_mps2 = 0.0f;
+            g->ay_cmd_mmps2 = 0;
+            g->active = 1;
+            return 1;
         }
+#if GUIDE_YAW_MODE_PN_ACCEL
+        /* 丢帧滑行期间俯仰保持上一帧指令，偏航按衰减/冻结后的 λ̇_hat 更新过载指令。 */
+        float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.lam_dot_hat * d2r),
+                              -GUIDE_PN_AY_MAX_MPS2, GUIDE_PN_AY_MAX_MPS2);
+        g->ay_cmd_mps2 = ay_cmd;
+        g->ay_cmd_mmps2 = (int16_t)lroundf(ay_cmd * 1000.0f);
+#endif
         g->active = 1;
         return 1;
     }
     lost_us = 0;
     g->release = 0;
 
-    /* 追踪法：ω_ref = Kq · q（q 为视线角，经卡尔曼滤波）。
-     * 右偏为正 → 绕 +Z 负角速度，所以 yaw 通道取负号；抬头为正。 */
-    const float r2d = 57.2957795f;
-    float w_ref_yaw = -GUIDE_KQ * k_los_yaw.x0 * r2d;
+    /* 俯仰通道保留比例追踪：ω_ref_pitch = +Kq · q_pitch（抬头正）。 */
     float w_ref_pitch = GUIDE_KQ * k_los_pitch.x0 * r2d;
-
-    /* 输出角速度指令（0.1 °/s）。内环在 F103 上以 1 kHz 用陀螺闭环，
-     * 视觉的 20 ms 延迟因此只作用于慢速外环，不进入内环。 */
-    g->w_ref_yaw = w_ref_yaw;
     g->w_ref_pitch = w_ref_pitch;
     g->w10[0] = (int16_t)lroundf(clampf(w_ref_pitch, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
-    g->w10[1] = (int16_t)lroundf(clampf(w_ref_yaw,   -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
+
+#if GUIDE_YAW_MODE_PN_ACCEL
+    /* 方案 A（过载反馈 PN）：ay_cmd = clamp(N' · V0 · λ̇_hat, ±ay_max)，右正。 */
+    float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.lam_dot_hat * d2r),
+                          -GUIDE_PN_AY_MAX_MPS2, GUIDE_PN_AY_MAX_MPS2);
+    g->ay_cmd_mps2 = ay_cmd;
+    g->ay_cmd_mmps2 = (int16_t)lroundf(ay_cmd * 1000.0f);
+    /* 同时记录原追踪法等价参考仅作日志对比（不作为控制输出）。 */
+    float w_ref_yaw_diag = -GUIDE_KQ * k_los_yaw.x0 * r2d;
+    g->w_ref_yaw = w_ref_yaw_diag;
+    g->w10[1] = (int16_t)lroundf(clampf(w_ref_yaw_diag, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
+#else
+    float w_ref_yaw = -GUIDE_KQ * k_los_yaw.x0 * r2d;
+    g->w_ref_yaw = w_ref_yaw;
+    g->w10[1] = (int16_t)lroundf(clampf(w_ref_yaw, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
+    g->ay_cmd_mps2 = 0.0f;
+    g->ay_cmd_mmps2 = 0;
+#endif
     g->active = 1;
     return 1;
 }

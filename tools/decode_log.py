@@ -4,7 +4,9 @@ import argparse,csv,json,struct,re
 from wire import records,signed_delta
 IMU=struct.Struct('<III6hHHI')
 ROLL=struct.Struct('<4Ii4h13HbBHBB')  # common/roll_log.h, v1
+GUIDE=struct.Struct('<I4i3hH4B')      # common/guide_log.h, v1
 ROLL_MODES=('off','roll','guide','center','invalid','handover')
+GUIDE_AB_STATES=('uninit','init1','running','frozen')
 CSV_FIELDS={
     'imu.csv': ('sequence','time_from_trigger_s','f1_time_us','h7_rx_us','h7_estimated_sample_us',
         'gyro_x_dps','gyro_y_dps','gyro_z_dps','acc_x_g','acc_y_g','acc_z_g',
@@ -17,6 +19,9 @@ CSV_FIELDS={
         'roll_deg','rate_filtered_dps','acc_filtered_dps2','bias_raw','bias_dps','roll_cmd_us',
         'pwm1_us','pwm2_us','pwm3_us','pwm4_us','neutral1_us','neutral2_us','neutral3_us','neutral4_us',
         'common_us','angle_kp','rate_kp','rate_kd','limit_us','acc_limit_dps2','sign'),
+    'guide.csv': ('h7_frame_end_us','capture_s','dt_ms','ab_state','found','active','release',
+        'pn_mode','frozen','rejected','att_valid','head_right_deg','lam_meas_deg','lam_hat_deg',
+        'lam_dot_hat_dps','ay_cmd_mps2','pitch_w_ref_dps','yaw_w_ref_dps'),
 }
 FINAL_EVENT=re.compile(r'FINAL failed=([0-9]+)(?: [A-Za-z_][A-Za-z0-9_]*=[^ ]+)*')
 
@@ -44,10 +49,34 @@ def roll_rows(samples, imu):
             row[f'neutral{i+1}_us']=neutral[i]
         yield row
 
+def guide_rows(samples):
+    for frame_end_us, values in samples:
+        cap_us,head,lam_m,lam_h,lam_d,ay_mm,pw10,yw10,dt10,ab_st,flags,ver,_res=values
+        yield dict(
+            h7_frame_end_us=frame_end_us,
+            capture_s=cap_us/1e6,
+            dt_ms=dt10/100,
+            ab_state=GUIDE_AB_STATES[ab_st],
+            found=bool(flags&1),
+            active=bool(flags&2),
+            release=bool(flags&4),
+            pn_mode=bool(flags&8),
+            frozen=bool(flags&16),
+            rejected=bool(flags&32),
+            att_valid=bool(flags&64),
+            head_right_deg=head/1000,
+            lam_meas_deg=lam_m/1000,
+            lam_hat_deg=lam_h/1000,
+            lam_dot_hat_dps=lam_d/1000,
+            ay_cmd_mps2=ay_mm/1000,
+            pitch_w_ref_dps=pw10/10,
+            yaw_w_ref_dps=yw10/10,
+        )
+
 def decode_file(path,out):
     path=Path(path);out=Path(out);out.mkdir(parents=True,exist_ok=True)
     packets,errors,truncated=records(path.read_bytes())
-    sync=[];imu=[];frames=[];events=[];roll=[]
+    sync=[];imu=[];frames=[];events=[];roll=[];guide=[]
     for kind,seq,p in packets:
         if len(p)<4:errors+=1;continue
         received=struct.unpack_from('<I',p)[0];payload=p[4:]
@@ -65,6 +94,12 @@ def decode_file(path,out):
                 errors+=1
             else:
                 roll.append((received,values))
+        elif kind==21 and len(payload)==GUIDE.size:
+            values=GUIDE.unpack(payload)
+            if values[-2]!=1 or values[-4]>=len(GUIDE_AB_STATES):
+                errors+=1
+            else:
+                guide.append((received,values))
         else:errors+=1
     best=min(sync,key=lambda s:s['rtt_us']) if sync else None
     # 新固件使用触发样本为时间零点；兼容旧版没有TRIGGER事件的文件。
@@ -85,7 +120,9 @@ def decode_file(path,out):
           'accel_sensor_time_24bit':st,'flags':flags,'gyro_valid':bool(flags&1),'accel_valid':bool(flags&2),
           'gyro_fresh':bool(flags&8),'accel_fresh':bool(flags&4),'spi_error':bool(flags&16),'late':bool(flags&32),'missed_ticks':missed})
     control=list(roll_rows(roll,imu))
-    for filename,data in [('imu.csv',rows),('frames.csv',frames),('clock_sync.csv',sync),('roll.csv',control)]:
+    guide_data=list(guide_rows(guide))
+    for filename,data in [('imu.csv',rows),('frames.csv',frames),('clock_sync.csv',sync),
+                          ('roll.csv',control),('guide.csv',guide_data)]:
         # Replace this tool's tables, including empty ones, when reusing an output directory.
         with (out/filename).open('w',newline='',encoding='utf-8-sig') as f:
             writer=csv.DictWriter(f,fieldnames=CSV_FIELDS[filename]);writer.writeheader();writer.writerows(data)
@@ -98,6 +135,7 @@ def decode_file(path,out):
              'roll_frames':len(control),'roll_period_gaps':sum(r['period_gap'] for r in control),
              'roll_unmatched_imu':sum(not r['imu_match'] for r in control),
              'roll_uncertain_latches':sum(r['latch_uncertain'] for r in control),
+             'guide_frames':len(guide_data),
              'final_failed':final_failed,'truncated_tail':truncated,'imu_sequence_gaps':gaps,'sync_pairs':len(sync),'best_sync':best,'events':events,
              'timing_note':'Sync midpoint is an estimate; RTT/2 bounds transport asymmetry only. Frame timestamp is DMA/frame end, not exposure time.',
              'axes_note':'Raw sensor axes; board-to-airframe mounting rotation and calibration are not yet applied.'}

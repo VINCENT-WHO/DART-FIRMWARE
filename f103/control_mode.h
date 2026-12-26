@@ -78,10 +78,27 @@ static const uint32_t f103_neutral_us[4] = {
 #define F103_GUIDE_SIGN_PITCH 1
 #define F103_GUIDE_SIGN_YAW 1
 
+/* 方案 A 偏航过载反馈 PN + 陀螺阻尼内环参数（1 kHz，F103 定点实现）：
+ *   u_yaw_right = Ka_ff * ay_cmd + Ka_fb * (ay_cmd - ay_R_filt) - Kd_r * r
+ *   - ay_R_filt = LPF_15Hz(-(acc_y - acc_y_bias) * 9.80665)，1 kHz 一阶低通 a = 1/12 (tau = 11 ms, fc ≈ 14.5 Hz)
+ *   - r = -gyro_z（右转角速度，°/s）
+ *   - Y_f103 = -u_yaw_right（左转为正），与俯仰 P、滚转 R 共用同一正交混控器与斜率/限幅保护。 */
+#define F103_PN_KA_FF_Q4        448 /* 过载前馈增益 Ka_ff = 28.00 µs/(m/s²)，Q4 */
+#define F103_PN_KA_FB_Q4        352 /* 过载反馈增益 Ka_fb = 22.00 µs/(m/s²)，Q4 */
+#define F103_PN_KD_R_Q8         236 /* 偏航陀螺阻尼 Kd_r = 0.921875 µs/(°/s)，Q8（标称 0.92） */
+#define F103_PN_AY_LPF_DIV       12 /* 1 kHz 侧向加速度一阶低通分母（tau = 11 ms，fc ≈ 14.5 Hz） */
+#define F103_PN_AY_BIAS_MAX_LSB  68 /* 静止窗 Y 轴加速度零偏保护上限（±68 LSB ≈ ±0.05 g） */
+
 /* BMI088 陀螺仪配置为 0x0F=0x00（±2000 °/s），换算为 0.1 °/s 单位。 */
 static inline int32_t f103_gyro_raw_to_dps10(int32_t raw)
 {
     return (raw * 20000) / 32768;
+}
+
+/* BMI088 加速度计配置为 0x41=0x03（±24 g），换算为 mm/s²（24 * 9806.65 ≈ 235360）。 */
+static inline int32_t f103_accel_raw_to_mmps2(int32_t raw)
+{
+    return (int32_t)(((int64_t)raw * 235360) / 32768);
 }
 
 /* 舵位（尾视）：ch1 左上、ch2 左下、ch3 右下、ch4 右上。
@@ -183,6 +200,32 @@ static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, int32_t roll,
     int64_t p = (int64_t)f103_guide_bq(0, 0) * ep * F103_GUIDE_KW_PITCH_Q4;
     int64_t y = (int64_t)f103_guide_bq(1, 1) * ey * F103_GUIDE_KW_YAW_Q4;
     f103_mix_step(roll, (int32_t)((p-y)/divisor), (int32_t)((p+y)/divisor),
+                  f103_servo_limit(F103_GUIDE_MAX_US), F103_GUIDE_SLEW_US, out);
+}
+
+/* 方案 A 混控步进：俯仰沿用角速度内环，偏航执行 1 kHz 过载反馈 + 陀螺阻尼。
+ * - ay_cmd_mmps2 / ay_filt_mmps2 均为向右为正（mm/s²）；
+ * - r_dps10 为右转角速度（-gyro_z，0.1 °/s）；
+ * - 统一进入 f103_mix_step，保留滚转优先、±225 µs 限幅与 5 µs/ms 斜率保护。 */
+static inline int32_t f103_pn_yaw_us(int32_t ay_cmd_mmps2, int32_t ay_filt_mmps2, int32_t r_dps10)
+{
+    int32_t ay_err = ay_cmd_mmps2 - ay_filt_mmps2;
+    int64_t num = ((int64_t)F103_PN_KA_FF_Q4 * ay_cmd_mmps2 * 16
+                 + (int64_t)F103_PN_KA_FB_Q4 * ay_err * 16
+                 - (int64_t)F103_PN_KD_R_Q8 * r_dps10 * 100)
+                 * F103_GUIDE_SIGN_YAW;
+    return (int32_t)((num + (num < 0 ? -128000 : 128000)) / 256000);
+}
+
+static inline void f103_guide_pn_alloc_step(int32_t ep, int32_t ay_cmd_mmps2,
+                                            int32_t ay_filt_mmps2, int32_t r_dps10,
+                                            int32_t roll, int32_t out[4])
+{
+    const int32_t kq8 = F103_GUIDE_V10 * F103_GUIDE_V10 * 256 / (170 * 170);
+    const int32_t divisor = (65536 * 16 / 256 * 100) * (kq8 ? kq8 : 1);
+    int32_t p_us = (int32_t)(((int64_t)f103_guide_bq(0, 0) * ep * F103_GUIDE_KW_PITCH_Q4) / divisor);
+    int32_t y_us = -f103_pn_yaw_us(ay_cmd_mmps2, ay_filt_mmps2, r_dps10);
+    f103_mix_step(roll, p_us - y_us, p_us + y_us,
                   f103_servo_limit(F103_GUIDE_MAX_US), F103_GUIDE_SLEW_US, out);
 }
 

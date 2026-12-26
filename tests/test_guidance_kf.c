@@ -37,17 +37,17 @@ static void test_vision_window(void)
     for (uint32_t us = 0; us < start; us += g.dt_us) {
         g.since_trigger_us = us;
         assert(!guide_step(&g) && !g.active);
-        assert(!primed && !range_primed && !lost_us);
+        assert(!primed && !range_primed && !lost_us && !pn_obs.state && !pn_obs.frozen);
         assert(k_los_yaw.p01 == 0 && k_los_pitch.p01 == 0 && k_range.p01 == 0);
     }
     g.since_trigger_us = start;
-    assert(!guide_step(&g) && !g.active && primed && range_primed);
+    assert(!guide_step(&g) && !g.active && primed && range_primed && pn_obs.state == GUIDE_AB_INIT1);
     g.since_trigger_us = GUIDE_START_US - 1u;
     assert(!guide_step(&g) && !g.active);
     g.since_trigger_us = GUIDE_START_US;
     assert(guide_step(&g) && g.active && !g.release);
     guide_reset(&g);
-    assert(!g.active && !primed && !range_primed && !lost_us);
+    assert(!g.active && !primed && !range_primed && !lost_us && !pn_obs.state && !pn_obs.frozen);
 }
 
 int main(void)

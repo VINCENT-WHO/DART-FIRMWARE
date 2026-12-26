@@ -7,6 +7,7 @@
 #include "timebase.h"
 #include "imu_session.h"
 #include "roll_log.h"
+#include "guide_log.h"
 #include "auto_record.h"
 #include "avi.h"
 #include "camera_perf.h"
@@ -14,6 +15,7 @@
 #include "camera_test.h"
 #include "green_detector.h"
 #include "green_filter.h"
+#include "guide_attitude.h"
 #include "guide_wire.h"
 #include "vision_los.h"
 #include "jpeg_enc.h"
@@ -90,11 +92,13 @@ static volatile unsigned sync_ready;
 static unsigned sync_pending;
 static volatile uint32_t last_imu_rx;
 static uint32_t last_good_frame, last_led_sent;
-/* 导引状态：最近一帧 IMU、滤波状态、输出包（追踪法，比例导引已于 2026-12-10 移除）。 */
+/* 导引状态：偏航默认方案 A 过载 PN + 1 kHz 姿态历史缓存，俯仰保留比例追踪。 */
 static guide_state guide;
+static guide_attitude guide_att;
 static volatile int16_t latest_gyro[3], latest_accel[3];
 static uint32_t last_guide_us;
 static unsigned guide_time_primed;
+static unsigned saved_guide_logs;
 
 void _init(void) {} void _fini(void) {}
 void SysTick_Handler(void) { HAL_IncTick(); }
@@ -260,6 +264,7 @@ static void begin_recording(const imu_entry *entry)
     /* 以确认超过阈值的那个样本为零时刻，不把准备文件的时间计入10秒。 */
     start_us = entry->rx_us; end_us = start_us + DART_AUTO_DURATION_US;
     guide_reset(&guide); last_guide_us = start_us; guide_time_primed = 0;
+    guide_att_start(&guide_att, &entry->imu, entry->rx_us);
     trigger_f1_us = entry->imu.time_us; state = RECORDING;
     if (automatic) auto_fired = 1;
     start_camera_frames = camera_frames; start_camera_drops = camera_drops; start_camera_invalid = camera_invalid;
@@ -280,8 +285,12 @@ static void drain_imu(void)
         imu_entry entry = imu_queue[imu_tail]; __DMB(); imu_tail = (imu_tail + 1) & 1023;
         if (state == RECORDING || state == SAVING) {
             /* STOP 的往返期间还可能收到数据，只保存截止时刻以前的样本。 */
-            if ((int32_t)(entry.rx_us - end_us) < 0) save_imu(&entry);
+            if ((int32_t)(entry.rx_us - end_us) < 0) {
+                save_imu(&entry);
+                if (state == RECORDING) guide_att_step(&guide_att, &entry.imu, entry.rx_us);
+            }
         } else if (state == PREPARING || state == ARMED) {
+            guide_att_calibrate(&guide_att, &entry.imu);
             pre_trigger[pre_head] = entry; pre_head = (pre_head + 1) % DART_AUTO_PRE_SAMPLES;
             if (pre_count < DART_AUTO_PRE_SAMPLES) pre_count++;
             if (state == ARMED && dart_record_trigger(&trigger, &entry.imu)) begin_recording(&entry);
@@ -326,8 +335,9 @@ static void frame_rotate180(uint8_t *frame)
 }
 
 /* 仅在本次自动触发的录像窗口内下发导引。
- * frame_us 为 DCMI 帧完成时刻，避免被编码/SD 写入耗时拉偏 dt。 */
-static void guide_tick(const dart_detection *det, uint32_t frame_us)
+ * frame_us 为 DCMI 帧完成时刻；姿态按 (frame_us - GUIDE_CAM_EXP_LEAD_US) 反查历史缓存。
+ * 返回 1 表示填充了本帧导引日志，待编码保存阶段写入 IMU.DLG（避免写卡延迟阻塞串口发包）。 */
+static int guide_tick(const dart_detection *det, uint32_t frame_us, dart_guide_log *log_out)
 {
     float yaw = 0.0f, pitch = 0.0f;
     if (det->found) {
@@ -346,13 +356,56 @@ static void guide_tick(const dart_detection *det, uint32_t frame_us)
     guide.gyro_y_dps = (float)gy * (2000.0f / 32768.0f);
     guide.gyro_z_dps = (float)gz * (2000.0f / 32768.0f);
     guide.acc_x_mps2 = (float)ax * (9.80665f * 24.0f / 32768.0f);
-    if (guide_time_primed && (int32_t)(frame_us - last_guide_us) <= 0) return;
+    if (guide_time_primed && (int32_t)(frame_us - last_guide_us) <= 0) return 0;
     guide.dt_us = guide_time_primed ? frame_us - last_guide_us : 20000u;
     last_guide_us = frame_us;
     guide_time_primed = 1;
     int32_t since = (int32_t)(frame_us - start_us);
     guide.since_trigger_us = since > 0 ? (uint32_t)since : 0u;
+
+    /* 按曝光中心对齐时刻反查 1 kHz 历史姿态，并投影 10° 下倾相机视线到水平面。 */
+    float q_cap[4];
+    uint32_t align_us = frame_us - GUIDE_CAM_EXP_LEAD_US;
+    int att_ok = guide_att_lookup(&guide_att, align_us, q_cap);
+    float head_deg = 0.0f, los_deg = 0.0f;
+    if (att_ok) {
+        guide_att_project_los_deg(&guide_att, q_cap, yaw, pitch, GUIDE_CAM_TILT_DEG,
+                                  &head_deg, &los_deg);
+    }
+    guide.los_inertial_valid = att_ok;
+    guide.head_right_deg = head_deg;
+    guide.los_horiz_deg = los_deg;
+
     if (guide_step(&guide)) guide_send(&guide, wire_send);
+
+    if (log_out) {
+        uint8_t flags = 0;
+        if (guide.found) flags |= GUIDE_LOG_FOUND;
+        if (guide.active) flags |= GUIDE_LOG_ACTIVE;
+        if (guide.release) flags |= GUIDE_LOG_RELEASE;
+        if (guide.use_pn) flags |= GUIDE_LOG_PN_MODE;
+        if (guide.pn_frozen) flags |= GUIDE_LOG_FROZEN;
+        if (guide.pn_rejected) flags |= GUIDE_LOG_REJECTED;
+        if (att_ok) flags |= GUIDE_LOG_ATT_VALID;
+        uint32_t dt10 = guide.dt_us / 10u;
+        *log_out = (dart_guide_log){
+            .capture_us = guide.since_trigger_us,
+            .head_mdeg = (int32_t)lroundf(guide.head_right_deg * 1000.0f),
+            .lam_meas_mdeg = (int32_t)lroundf(guide.lam_meas_deg * 1000.0f),
+            .lam_hat_mdeg = (int32_t)lroundf(guide.lam_hat_deg * 1000.0f),
+            .lam_dot_mdeg_s = (int32_t)lroundf(guide.lam_dot_hat_dps * 1000.0f),
+            .ay_cmd_mmps2 = guide.ay_cmd_mmps2,
+            .pitch_w10 = guide.w10[0],
+            .yaw_w10 = guide.w10[1],
+            .dt_us_10 = (uint16_t)(dt10 > 65535u ? 65535u : dt10),
+            .ab_state = guide.ab_state,
+            .flags = flags,
+            .version = DART_GUIDE_LOG_VERSION,
+            .reserved = 0,
+        };
+        return 1;
+    }
+    return 0;
 }
 
 /* 板内管线：检测 -> EKF估计/RAM明细 -> 原始检测标注 -> JPEG -> AVI/DETECT。
@@ -374,6 +427,8 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     timing.result = PROFILE_PROCESS_ERROR;
     unsigned frame_index = saved_frames;
     dart_detection det = {0};
+    dart_guide_log guide_log = {0};
+    int have_guide_log = 0;
     int result;
     if (timing.capture_us < guide_vision_start_us(automatic)) {
         /* 早帧即使排队到门限之后才处理，也只录像。保留每帧明细，不改 ROI、
@@ -390,7 +445,7 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
         if (result) { failed = 1; t4 = t1; goto profile_complete; }
         /* 导引先于记录 EKF、JPEG 和写卡；手动录像和收尾排队帧不得下发。 */
         if (guide_session_enabled(automatic, auto_fired, state == RECORDING))
-            guide_tick(&det, time);
+            have_guide_log = guide_tick(&det, time, &guide_log);
         filter_row.measured[0] = (float)det.center_x_q16 / 65536.0f;
         filter_row.measured[1] = (float)det.center_y_q16 / 65536.0f;
         filter_row.measured[2] = (float)det.area_q8 / 256.0f;
@@ -410,6 +465,10 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     timing.stage_us[2] = t3 - t2;
     if (result) { enc_fails++; timing.result = PROFILE_ENCODE_ERROR; t4 = t3; goto profile_complete; }
     save_frame(jpeg_out, jpeg_size, time);
+    if (have_guide_log && log_open &&
+        !log_packet(DART_LOG_GUIDE, time, &guide_log, sizeof(guide_log))) {
+        saved_guide_logs++;
+    }
     if (det_open) {
         char line[128], ys[16] = "", ps[16] = "";
         int32_t cx = det.found ? det.center_x_q16 : 0, cy = det.found ? det.center_y_q16 : 0;
@@ -617,12 +676,18 @@ static void write_profile_info(FIL *info)
         if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info, text, (UINT)n) != FR_OK) failed = 1;
     }
     unsigned kq100 = (unsigned)(GUIDE_KQ * 100.0f + 0.5f);
+    unsigned pn_n100 = (unsigned)(GUIDE_PN_N * 100.0f + 0.5f);
+    unsigned pn_v10 = (unsigned)(GUIDE_PN_V0_MPS * 10.0f + 0.5f);
+    unsigned pn_ay100 = (unsigned)(GUIDE_PN_AY_MAX_MPS2 * 100.0f + 0.5f);
+    unsigned pn_a100 = (unsigned)(GUIDE_PN_AB_ALPHA * 100.0f + 0.5f);
+    unsigned pn_b100 = (unsigned)(GUIDE_PN_AB_BETA * 100.0f + 0.5f);
     n = snprintf(text, sizeof(text),
         "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
         "RGB识别：G>=%u；2G-R-B>=%u；G-max(R,B)>=%u；原始绿色>=%u；最大面积=%u；封闭填孔=%u。\r\n"
         "绿色或中值支持不足%u像素时，绿色峰值须过信噪比；最多连续漏%u帧时，距上次命中>%u像素拒绝。\r\n"
         "TIMING诊断v1：命中记实际选中域，漏检记原始绿点最多的拒绝域；各类拒绝计数仅含最终搜索，255表示至少255。\r\n"
         "漏检高亮列：上次命中中心±16像素内Y>=245的点数，空白为未测。SNR：对比度>=%u且>=%u倍标准差（下限%u）；长宽比阈值=%u。Kq=%u.%02u /s。\r\n"
+        "偏航导引：%s；N'=%u.%02u；V0=%u.%u m/s；ay_max=%u.%02u m/s^2；alpha=%u.%02u；beta=%u.%02u；冻结=%lu ms/面积>=%u px；曝光提前=%lu ms；导引日志=%u条。\r\n"
         "视觉启动：帧完成相对触发>=%lu us；此前仅录像，DETECT路径=3、TIMING搜索模式=3、FILTER状态=9。\r\n"
         "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，左右各至少扩%u像素、上下各至少扩%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
@@ -633,6 +698,12 @@ static void write_profile_info(FIL *info)
         DART_DET_FILL_HOLES,DART_DET_AREA_MIN,DART_DET_KEEP_MISSES,DART_DET_SMALL_JUMP_PX,
         DART_DET_SNR_DELTA,DART_DET_SNR_K,DART_DET_SNR_SIGMA_FLOOR,DART_DET_ASPECT_MAX,
         kq100 / 100u, kq100 % 100u,
+        GUIDE_YAW_MODE_PN_ACCEL ? "方案A过载反馈PN" : "比例追踪",
+        pn_n100 / 100u, pn_n100 % 100u, pn_v10 / 10u, pn_v10 % 10u,
+        pn_ay100 / 100u, pn_ay100 % 100u, pn_a100 / 100u, pn_a100 % 100u,
+        pn_b100 / 100u, pn_b100 % 100u,
+        (unsigned long)(GUIDE_PN_FREEZE_US / 1000u), (unsigned)(GUIDE_PN_FREEZE_AREA_PX2 + 0.5f),
+        (unsigned long)(GUIDE_CAM_EXP_LEAD_US / 1000u), saved_guide_logs,
         (unsigned long)guide_vision_start_us(automatic),
         (unsigned)DART_DET_ROI_MIN_PADDING_X, (unsigned)DART_DET_ROI_MIN_PADDING_Y);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
@@ -861,6 +932,7 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
     det_reset_tracking(); det_reset_stats();
     pre_head = pre_count = 0; first_imu = 1; memset(&trigger, 0, sizeof(trigger));
     roll_head = roll_tail = roll_drops = saved_roll = 0;
+    guide_att_reset(&guide_att); saved_guide_logs = 0;
     session_imu_overflows = imu_overflows; session_crc_errors = parser.errors; session_uart_errors = uart_errors;
     directory[0] = 0; state = PREPARING; send_led(); usb_tf_set_busy(1);
     fs_disk_session_reset();
@@ -901,8 +973,9 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
         "FILTER EKF6 K=first_area s=relative timestamp=capture log=FILTER.CSV");
     if (camera_mode) {
         char config[72];
-        snprintf(config,sizeof(config),"VISION start_us=%lu guide_us=%lu auto=%u",
-            (unsigned long)guide_vision_start_us(automatic), (unsigned long)GUIDE_START_US, automatic);
+        snprintf(config,sizeof(config),"VISION start_us=%lu guide_us=%lu auto=%u pn=%u",
+            (unsigned long)guide_vision_start_us(automatic), (unsigned long)GUIDE_START_US, automatic,
+            (unsigned)GUIDE_YAW_MODE_PN_ACCEL);
         log_event(config);
         snprintf(config,sizeof(config),"EXP us=%lu lines=%lu raw=%lu verify=%lu gain_q4=%lu",
             (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,

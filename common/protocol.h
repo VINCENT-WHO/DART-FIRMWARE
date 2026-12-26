@@ -8,7 +8,8 @@
 enum { DART_IMU=1, DART_COMMAND=2, DART_REPLY=3, DART_SYNC=4, DART_GUIDE=5,
        DART_GUIDE_NEUTRAL=6, /* 空载荷，显式回中，不经过角速度闭环 */
        DART_ROLL_LOG=7,      /* H750 空包订阅，F103 回传每个 PWM 周期的快照 */
-       DART_GUIDE_RELEASE=8 }; /* 空载荷，仅撤销俯仰和偏航，保持滚转 */
+       DART_GUIDE_RELEASE=8, /* 空载荷，仅撤销俯仰和偏航，保持滚转 */
+       DART_GUIDE_PN=9 };    /* 4字节：[pitch_w10(0.1°/s), yaw_ay_mmps2(mm/s²,右正)] */
 /* H750 记录状态心跳，沿用 LED n 文本协议。 */
 enum { DART_LED_PREPARE=1, DART_LED_ARMED=2, DART_LED_RECORDING=3,
        DART_LED_SAVING=4, DART_LED_DONE=5, DART_LED_ERROR=6, DART_LED_USB=7,

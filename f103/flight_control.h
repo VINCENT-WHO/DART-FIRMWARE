@@ -62,17 +62,59 @@ static inline int32_t f103_roll_observe(f103_roll_estimate *r, const dart_imu *s
     return f103_gyro_raw_to_dps10(raw);
 }
 
+/* 方案 A 侧向加速度估计（1 kHz）：就绪静止窗消零偏，飞行中一阶低通（fc ≈ 14.5 Hz）。 */
+typedef struct {
+    int32_t bias_sum, bias_raw;
+    unsigned bias_count, bias_valid;
+    uint32_t cal_last_us;
+    int32_t lpf_q, filt_mmps2; /* 右向侧向过载估计（mm/s²） */
+} f103_ay_estimate;
+
+static inline void f103_ay_calibrate(f103_ay_estimate *a, const dart_imu *s, unsigned ready)
+{
+    enum { samples = 128 };
+    if (!ready || !f103_roll_still(s)) {
+        a->bias_count = a->bias_sum = 0;
+        return;
+    }
+    if (a->bias_count && (uint32_t)(s->time_us - a->cal_last_us) > DART_AUTO_MAX_SAMPLE_GAP_US)
+        a->bias_count = a->bias_sum = 0;
+    a->cal_last_us = s->time_us;
+    a->bias_sum += s->accel[1];
+    if (++a->bias_count == samples) {
+        int32_t half = a->bias_sum < 0 ? -samples/2 : samples/2;
+        int32_t b = (a->bias_sum + half) / samples;
+        if (b > F103_PN_AY_BIAS_MAX_LSB) b = F103_PN_AY_BIAS_MAX_LSB;
+        else if (b < -F103_PN_AY_BIAS_MAX_LSB) b = -F103_PN_AY_BIAS_MAX_LSB;
+        a->bias_raw = b;
+        a->bias_valid = 1;
+        a->bias_count = a->bias_sum = 0;
+    }
+}
+
+static inline int32_t f103_ay_filter_step(f103_ay_estimate *a, const dart_imu *s)
+{
+    /* +Y 向左，故向右气动侧向加速度 ay_R = -(acc_y - bias) * 9.80665。 */
+    int32_t raw_mmps2 = -f103_accel_raw_to_mmps2((int32_t)s->accel[1] - a->bias_raw);
+    a->lpf_q += raw_mmps2 - (a->lpf_q / F103_PN_AY_LPF_DIV);
+    a->filt_mmps2 = a->lpf_q / F103_PN_AY_LPF_DIV;
+    return a->filt_mmps2;
+}
+
 typedef struct {
     dart_trigger trigger;
     volatile unsigned launched;
     uint32_t launch_us;
     f103_roll_estimate roll_est;
     f103_roll_state roll;
+    f103_ay_estimate ay_est;
     int32_t offset[4];              /* 实际写入中立点的偏置 */
     volatile unsigned guiding;
     unsigned roll_transition;
     /* 主循环关中断写，TIM3 读。 */
     volatile int16_t w10[2];
+    volatile int16_t yaw_ay_mmps2;  /* 方案 A 偏航过载指令（mm/s²，右正） */
+    volatile unsigned guide_is_pn;  /* 1=当前执行 DART_GUIDE_PN 方案 A 内环 */
     volatile unsigned have_guide, neutral_requested;
     volatile uint32_t guide_us;
 } f103_flight;
@@ -116,8 +158,23 @@ static inline void f103_receive_guide(f103_flight *f, int16_t pitch, int16_t yaw
 {
     if (!f->launched) return;
     f->neutral_requested = 0;
+    f->guide_is_pn = 0;
     f->w10[0] = pitch;
     f->w10[1] = yaw;
+    f->yaw_ay_mmps2 = 0;
+    f->guide_us = now;
+    f->have_guide = 1;
+}
+
+static inline void f103_receive_guide_pn(f103_flight *f, int16_t pitch, int16_t yaw_ay_mmps2,
+                                         uint32_t now)
+{
+    if (!f->launched) return;
+    f->neutral_requested = 0;
+    f->guide_is_pn = 1;
+    f->w10[0] = pitch;
+    f->w10[1] = 0;
+    f->yaw_ay_mmps2 = yaw_ay_mmps2;
     f->guide_us = now;
     f->have_guide = 1;
 }
@@ -130,7 +187,9 @@ static inline void f103_guide_packet(f103_flight *f, const dart_packet *p, uint3
         /* 正常丢目标只释放导引，不能清除滚转滤波器或覆盖强制回中。 */
         if (!f->neutral_requested) {
             f->have_guide = 0;
+            f->guide_is_pn = 0;
             f->w10[0] = f->w10[1] = 0;
+            f->yaw_ay_mmps2 = 0;
         }
     } else if (p->type == DART_GUIDE_NEUTRAL && p->length == 0) {
         f103_receive_guide(f, 0, 0, now);
@@ -139,6 +198,10 @@ static inline void f103_guide_packet(f103_flight *f, const dart_packet *p, uint3
         int16_t pitch = (int16_t)(p->data[0] | (uint16_t)p->data[1] << 8);
         int16_t yaw = (int16_t)(p->data[2] | (uint16_t)p->data[3] << 8);
         f103_receive_guide(f, pitch, yaw, now);
+    } else if (p->type == DART_GUIDE_PN && p->length == 4) {
+        int16_t pitch = (int16_t)(p->data[0] | (uint16_t)p->data[1] << 8);
+        int16_t yaw_ay = (int16_t)(p->data[2] | (uint16_t)p->data[3] << 8);
+        f103_receive_guide_pn(f, pitch, yaw_ay, now);
     }
 }
 
@@ -148,6 +211,7 @@ static inline void f103_neutral(f103_flight *f)
     f->roll_transition = 0;
     memset(f->offset, 0, sizeof(f->offset));
     memset(&f->roll, 0, sizeof(f->roll));
+    f->ay_est.lpf_q = f->ay_est.filt_mmps2 = 0;
 }
 
 /* 采样有效性在触发和两条反馈路径之前统一判定。FRESH 只表示有新值。 */
@@ -166,6 +230,9 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
         if (!f->launched) f103_roll_calibrate(&f->roll_est, s, ready);
         f->roll_est.have_prev = 0; /* 坏样本立即回中，保留已观测的相对角，不跨缺口积分。 */
 #endif
+#if F103_GUIDE_ENABLE
+        if (!f->launched) f103_ay_calibrate(&f->ay_est, s, ready);
+#endif
         f103_neutral(f);
         return;
     }
@@ -178,8 +245,12 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
                        f103_servo_limit(F103_ROLL_LIMIT_US), F103_ROLL_SIGN);
 #endif
 #if F103_GUIDE_ENABLE
-    if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) >= F103_GUIDE_TIMEOUT_US)
-        f->have_guide = f->neutral_requested = 0;
+    /* 1 kHz 侧向加速度低通自触发起持续预热，确保 0.8 s 接管时零瞬态。 */
+    int32_t ay_filt_mmps2 = f103_ay_filter_step(&f->ay_est, s);
+    if (f->have_guide && (uint32_t)(s->time_us - f->guide_us) >= F103_GUIDE_TIMEOUT_US) {
+        f->have_guide = f->neutral_requested = f->guide_is_pn = 0;
+        f->yaw_ay_mmps2 = 0;
+    }
     if (led == DART_LED_RECORDING && f->have_guide) {
         if (f->neutral_requested) {
             f103_neutral(f);
@@ -189,10 +260,14 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
         /* 右手系绕 +Y 为低头正（REC00020 实飞验证：低头 gyro[1]>0、抬头 gyro[1]<0）；
          * w10[0] 以抬头为正，取 -gyro[1] 作为抬头角速度反馈，保证俯仰内环为负反馈。 */
         int32_t ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
-        int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
-        /* 从上一拍的四路偏置出发，保留滚转共模。 */
         f->roll_transition = 1;
-        f103_guide_alloc_step(ep, ey, u, f->offset);
+        if (f->guide_is_pn) {
+            int32_t r_dps10 = -f103_gyro_raw_to_dps10(s->gyro[2]);
+            f103_guide_pn_alloc_step(ep, f->yaw_ay_mmps2, ay_filt_mmps2, r_dps10, u, f->offset);
+        } else {
+            int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
+            f103_guide_alloc_step(ep, ey, u, f->offset);
+        }
         f->guiding = 1;
         return;
     }

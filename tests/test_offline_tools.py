@@ -14,7 +14,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
-from decode_log import CSV_FIELDS, ROLL, decode_file
+from decode_log import CSV_FIELDS, GUIDE, ROLL, decode_file
 from validate_capture import main, validate
 from wire import encode
 
@@ -62,7 +62,7 @@ class OfflineToolsTests(unittest.TestCase):
     def test_reused_output_replaces_every_empty_table(self):
         self.write_log(frames=1)
         sync = self.packet(18, struct.pack('<III', 1000, 900, 1100), 20)
-        self.log.write_bytes(self.log.read_bytes()+sync+self.roll_packet())
+        self.log.write_bytes(self.log.read_bytes()+sync+self.roll_packet()+self.guide_packet())
         decode_file(self.log, self.out)
         for name in CSV_FIELDS:
             self.assertTrue(self.read_csv(name)[1])
@@ -71,6 +71,24 @@ class OfflineToolsTests(unittest.TestCase):
         self.assertEqual(summary['imu_samples'], 0)
         for name, fields in CSV_FIELDS.items():
             self.assertEqual(self.read_csv(name), (list(fields), []))
+
+    def guide_packet(self, cap_us=850000, ab_state=2, flags=0x4B, version=1):
+        payload=GUIDE.pack(cap_us, 2500, 5100, 5050, 11250, 2150, -45, -120, 2000, ab_state, flags, version, 0)
+        return self.packet(21, payload)
+
+    def test_guide_log_decode_and_malformed(self):
+        self.write_log()
+        self.log.write_bytes(self.log.read_bytes()+self.guide_packet()+
+                             self.guide_packet(version=2)+self.guide_packet(ab_state=9)+self.packet(21, b'bad'))
+        result=decode_file(self.log,self.out)
+        self.assertEqual(result['guide_frames'], 1)
+        self.assertEqual(result['crc_or_format_errors'], 3)
+        row=self.read_csv('guide.csv')[1][0]
+        self.assertEqual(row['capture_s'], '0.85')
+        self.assertEqual(row['ab_state'], 'running')
+        self.assertEqual(row['pn_mode'], 'True')
+        self.assertEqual(row['lam_dot_hat_dps'], '11.25')
+        self.assertEqual(row['ay_cmd_mps2'], '2.15')
 
     def roll_packet(self, seq=0, edge=1500, status=2, mode=1, version=1):
         payload=ROLL.pack(seq, 1000+seq*1000, edge, 0xfffffc18, -2500000, -120, 503, -8, -10,

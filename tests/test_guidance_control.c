@@ -1,6 +1,7 @@
-/* 视线角、导引卡尔曼与 F103 控制/混控算法主机单元测试。 */
+/* 视线角、导引卡尔曼、方案 A 过载 PN 与 F103 控制/混控算法主机单元测试。 */
 #include "vision_los.h"
 #include "guidance.h"
+#include "guide_attitude.h"
 #include "control_mode.h"
 #include <assert.h>
 #include <math.h>
@@ -220,6 +221,102 @@ static void test_roll_mix(void)
     for (int i=1; i<4; ++i) assert(release[i]==release[0]);
 }
 
+static void test_pn_attitude_and_observer(void)
+{
+    /* 1) 三轴姿态估计、128 ms 环形缓存反查与 10° 相机下倾水平投影 */
+    guide_attitude att;
+    guide_att_reset(&att);
+    dart_imu s = {0};
+    s.flags = IMU_GYRO_VALID | IMU_ACCEL_VALID;
+    /* 静止 30° 仰角 + 0° 滚转：ax = +0.5 g (683), ay = 0, az = +0.866 g (1182) */
+    s.accel[0] = 683; s.accel[1] = 0; s.accel[2] = 1182;
+    for (unsigned i = 0; i < GUIDE_ATT_STILL_SAMPLES; ++i) {
+        s.time_us = i * 1000u;
+        guide_att_calibrate(&att, &s);
+    }
+    assert(att.cal_valid);
+    guide_att_start(&att, &s, 1000000u);
+    /* 模拟绕体轴 -Z（右转）20 °/s 持续 100 ms（同时体轴已仰起 30°，水平航向速率为 20/cos(30°)） */
+    int16_t gz_raw = (int16_t)lroundf(-20.0f * 32768.0f / 2000.0f);
+    for (unsigned ms = 1; ms <= 100; ++ms) {
+        s.time_us = GUIDE_ATT_STILL_SAMPLES * 1000u + ms * 1000u;
+        s.gyro[2] = gz_raw;
+        guide_att_step(&att, &s, 1000000u + ms * 1000u);
+    }
+    /* 反查 50 ms 处的历史姿态，验证时间对齐插值而非使用当前 100 ms 航向 */
+    float q50[4], q100[4];
+    assert(guide_att_lookup(&att, 1050000u, q50));
+    assert(guide_att_lookup(&att, 1100000u, q100));
+    float head50 = 0.0f, los50 = 0.0f, head100 = 0.0f, los100 = 0.0f;
+    guide_att_project_los_deg(&att, q50, 0.0f, GUIDE_CAM_TILT_DEG, GUIDE_CAM_TILT_DEG, &head50, &los50);
+    guide_att_project_los_deg(&att, q100, 0.0f, GUIDE_CAM_TILT_DEG, GUIDE_CAM_TILT_DEG, &head100, &los100);
+    assert(head50 > 1.0f && head50 < 1.3f);   /* 50 ms * 20/cos(30°) ≈ 1.155° */
+    assert(head100 > 2.1f && head100 < 2.5f); /* 100 ms * 20/cos(30°) ≈ 2.31° */
+    assert(fabsf(los50 - head50) < 0.05f);    /* 目标在体轴正前方，水平投影与机头一致 */
+
+    /* 2) 变步长 α-β 观测器：等速率 +15 °/s 视线角（含 40 ms 丢帧间隔）收敛、野值拒收与末段冻结 */
+    guide_state g;
+    guide_reset(&g);
+    g.los_inertial_valid = 1;
+    g.pitch_deg = GUIDE_CAM_TILT_DEG;
+    g.area_px2 = 20.0f;
+    uint32_t t_us = guide_vision_start_us(1);
+    for (int k = 0; k < 25; ++k) {
+        int drop = (k == 8 || k == 14); /* 模拟随机单帧丢帧（40 ms 步长） */
+        g.found = !drop;
+        g.dt_us = 20000u;
+        g.since_trigger_us = t_us;
+        float t_s = (float)(t_us - guide_vision_start_us(1)) * 1e-6f;
+        g.los_horiz_deg = 2.0f + 15.0f * t_s;
+        g.yaw_deg = 0.0f; /* 即使相机右偏为 0（绿灯在光心），惯性视线仍以 +15 °/s 右转 */
+        int out_valid = guide_step(&g);
+        if (t_us >= GUIDE_START_US) assert(out_valid && g.active && !g.release);
+        t_us += 20000u;
+    }
+    /* 15 °/s 视线率：应稳定收敛且方案 A 输出正右向过载 ay_cmd = 3.5 * 18 * rad(15) ≈ 16.5 -> 限幅 +3.5 m/s² */
+    assert(fabsf(g.lam_dot_hat_dps - 15.0f) < 1.5f);
+    assert(fabsf(g.ay_cmd_mps2 - GUIDE_PN_AY_MAX_MPS2) < 1e-3f);
+    assert(g.ay_cmd_mmps2 == 3500);
+
+    /* 单帧 20° 野值应被 6° 残差门限拦截，不破坏 λ̇_hat */
+    float ld_before = g.lam_dot_hat_dps;
+    g.found = 1;
+    g.dt_us = 20000u;
+    g.since_trigger_us = t_us;
+    g.los_horiz_deg = g.lam_hat_deg + 20.0f;
+    assert(guide_step(&g));
+    assert(g.pn_rejected == 1);
+    assert(fabsf(g.lam_dot_hat_dps - ld_before) < 1e-4f);
+
+    /* 近距面积阈值触发末段冻结并锁存（即使后续面积回落或位置跳变也保持 λ̇_hat 不变） */
+    g.since_trigger_us = t_us + 20000u;
+    g.area_px2 = GUIDE_PN_FREEZE_AREA_PX2 + 10.0f;
+    g.los_horiz_deg = g.lam_hat_deg + 1.0f;
+    assert(guide_step(&g));
+    assert(g.pn_frozen == 1 && g.ab_state == GUIDE_AB_FROZEN);
+    float ld_frozen = g.lam_dot_hat_dps;
+    g.since_trigger_us += 20000u;
+    g.area_px2 = 40.0f; /* 边缘裁切导致面积变小，也不应解冻 */
+    g.los_horiz_deg = g.lam_hat_deg + 5.0f;
+    assert(guide_step(&g));
+    assert(g.pn_frozen == 1 && fabsf(g.lam_dot_hat_dps - ld_frozen) < 1e-5f);
+
+    /* 3) F103 方案 A 偏航过载控制律定点精度、符号 [+u, -u, -u, +u] 与零滚转耦合 */
+    /* ay_cmd=+2.0 m/s², ay_filt=+1.0 m/s², r=0 -> u = 28*2 + 22*(2-1) = 56 + 22 = +78 µs */
+    assert(f103_pn_yaw_us(2000, 1000, 0) == 78);
+    assert(f103_pn_yaw_us(-2000, -1000, 0) == -78);
+    /* 纯阻尼：ay_cmd=0, ay_filt=0, r=+100 °/s (1000) -> u = -0.921875*100 = -92 µs */
+    assert(f103_pn_yaw_us(0, 0, 1000) == -92);
+    assert(f103_pn_yaw_us(0, 0, -1000) == 92);
+    int32_t pn_out[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 40; ++i)
+        f103_guide_pn_alloc_step(0, 2000, 1000, 0, 15, pn_out);
+    /* 右向过载指令对应 d1=R+Y, d2=R-Y, d3=R-Y, d4=R+Y */
+    assert(pn_out[0] == 15 + 78 && pn_out[1] == 15 - 78 &&
+           pn_out[2] == 15 - 78 && pn_out[3] == 15 + 78);
+    assert(pn_out[0] + pn_out[2] == 30 && pn_out[1] + pn_out[3] == 30);
+}
+
 static void test_mix_bounds(void)
 {
     /* 穷举小范围内的合法前态、两种斜率与反向/饱和目标。 */
@@ -260,6 +357,7 @@ int main(void)
     test_guidance_gain_and_limit();
     test_f103_control_math();
     test_roll_mix();
+    test_pn_attitude_and_observer();
     test_mix_bounds();
     puts("PASS: rotated LOS, responsive guidance KF & range prime, F103 2000dps/zero-roll bq/roll LPF & D scaling");
     return 0;

@@ -207,7 +207,8 @@ static void process_link(void){
         }
 #endif
 #if F103_GUIDE_ENABLE && !DART_F103_DEBUG_MODE
-        else if(p.type==DART_GUIDE || p.type==DART_GUIDE_NEUTRAL || p.type==DART_GUIDE_RELEASE){
+        else if(p.type==DART_GUIDE || p.type==DART_GUIDE_PN ||
+                p.type==DART_GUIDE_NEUTRAL || p.type==DART_GUIDE_RELEASE){
             uint32_t now_us=micros();
             uint32_t irq=__get_PRIMASK();__disable_irq();
             if (led_state == DART_LED_RECORDING)
@@ -232,12 +233,14 @@ static void status(void){
     uint32_t irq=__get_PRIMASK();
     __disable_irq();
     unsigned guide_now_status = flight.guiding;
-    int16_t g_w0=flight.w10[0], g_w1=flight.w10[1];
+    unsigned guide_pn = flight.guide_is_pn;
+    int16_t g_w0=flight.w10[0], g_w1=flight.w10[1], g_ay=flight.yaw_ay_mmps2;
     int32_t g_out[4];
     memcpy(g_out, flight.offset, sizeof(g_out));
     __set_PRIMASK(irq);
-    report("GUIDE on=%u wy=%d wz=%d off=%ld,%ld,%ld,%ld\r\n",(unsigned)guide_now_status,
-        (int)g_w0,(int)g_w1,(long)g_out[0],(long)g_out[1],(long)g_out[2],(long)g_out[3]);
+    report("GUIDE on=%u pn=%u wy=%d wz=%d ay=%d off=%ld,%ld,%ld,%ld\r\n",
+        (unsigned)guide_now_status,(unsigned)guide_pn,(int)g_w0,(int)g_w1,(int)g_ay,
+        (long)g_out[0],(long)g_out[1],(long)g_out[2],(long)g_out[3]);
 #endif
 #if DART_F103_DEBUG_MODE
     pc_write("DEBUG manual_pwm=1\r\n");

@@ -63,7 +63,7 @@ subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
 subprocess.run([str(median_exe)],check=True)
 guide_exe=out/('test_guidance_control.exe' if os.name=='nt' else 'test_guidance_control')
 subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
-    '-Wno-misleading-indentation','-I'+str(ROOT/'h750'),'-I'+str(ROOT/'f103'),
+    '-Wno-misleading-indentation','-I'+str(ROOT/'common'),'-I'+str(ROOT/'h750'),'-I'+str(ROOT/'f103'),
     str(ROOT/'tests/test_guidance_control.c'),str(ROOT/'h750/guidance.c'),
     '-o',str(guide_exe),'-lm'],check=True)
 subprocess.run([str(guide_exe)],check=True)

@@ -224,8 +224,64 @@ static void test_continuous_roll(void)
     }
 }
 
+static void test_pn_accel_inner_loop(void)
+{
+    /* 1) 就绪静止窗 Y 轴加速度零偏估计 + ±68 LSB (±0.05g) 安全限幅 */
+    f103_flight f = {0};
+    for (unsigned i = 0; i < 128; ++i) {
+        dart_imu s = sample(i * 1000u, 0);
+        s.accel[1] = 20;   /* +0.015 g 静止偏移 */
+        s.accel[2] = 1365; /* +1.0 g */
+        f103_flight_step(&f, DART_LED_ARMED, &s);
+    }
+    assert(f.ay_est.bias_valid && f.ay_est.bias_raw == 20);
+
+    /* 大倾角发射架场景（如 10° 滚转，acc_y ≈ 240 LSB）必须被安全限幅在 ±68 LSB */
+    f103_flight f_tilt = {0};
+    for (unsigned i = 0; i < 128; ++i) {
+        dart_imu s = sample(i * 1000u, 0);
+        s.accel[1] = 240;
+        s.accel[2] = 1344;
+        f103_flight_step(&f_tilt, DART_LED_ARMED, &s);
+    }
+    assert(f_tilt.ay_est.bias_valid && f_tilt.ay_est.bias_raw == F103_PN_AY_BIAS_MAX_LSB);
+
+    /* 2) 发射后 1 kHz 一阶低通（fc ≈ 14.5 Hz, a = 1/12）与方案 A 过载闭环输出 */
+    f.launched = 1;
+    f.launch_us = 130000u;
+    /* 施加向右气动加速度 ay_R = +1.0 m/s² -> acc_y - bias ≈ -139 LSB -> acc_y = 20 - 139 = -119 */
+    for (unsigned ms = 0; ms < 120; ++ms) {
+        dart_imu s = sample(130000u + ms * 1000u, 0);
+        s.accel[1] = -119;
+        f103_flight_step(&f, DART_LED_RECORDING, &s);
+    }
+    /* 120 ms ≈ 11*tau，低通应完全收敛至 +998 mm/s²（约 +1.0 m/s²） */
+    assert(f.ay_est.filt_mmps2 >= 990 && f.ay_est.filt_mmps2 <= 1010);
+
+    /* 下发方案 A 指令：pitch=0, ay_cmd=+2.0 m/s² (2000 mm/s²)，当前 r=+10 °/s (gyro[2]=-164) */
+    uint32_t t_now = 250000u;
+    f103_receive_guide_pn(&f, 0, 2000, t_now);
+    assert(f.guide_is_pn && f.have_guide && f.yaw_ay_mmps2 == 2000);
+    for (unsigned ms = 0; ms < 40; ++ms) {
+        dart_imu s = sample(t_now + ms * 1000u, 0);
+        s.accel[1] = -119;
+        s.gyro[2] = -164; /* r ≈ +10.0 °/s */
+        f103_flight_step(&f, DART_LED_RECORDING, &s);
+    }
+    /* 理论值：u = 28*2.0 + 22*(2.0 - 1.0) - 0.9219*10.0 = 56 + 22 - 9.2 = +69 µs */
+    assert(f.guiding);
+    assert(f.offset[0] >= 67 && f.offset[0] <= 71);
+    assert(f.offset[0] == f.offset[3] && f.offset[1] == f.offset[2] && f.offset[0] == -f.offset[1]);
+
+    /* 断流超时必须清除 guide_is_pn 与 yaw_ay_mmps2 并平滑退回滚转 */
+    dart_imu s_to = sample(t_now + 40000u + F103_GUIDE_TIMEOUT_US, 0);
+    f103_flight_step(&f, DART_LED_RECORDING, &s_to);
+    assert(!f.guiding && !f.have_guide && !f.guide_is_pn && f.yaw_ay_mmps2 == 0);
+}
+
 int main(void)
 {
+    test_pn_accel_inner_loop();
     test_continuous_roll();
     test_pitch_gyro_damping();
     test_handover();
