@@ -68,8 +68,8 @@ static const uint32_t f103_neutral_us[4] = {
  *   - 两轴内环增益对称设为 14.0 /s（Q4=224，贴近单轴理论 45° 相位裕度上限 ~14.3 /s）；
  *   - 等效标称增益 20.6 /s（为 REC00026 的 3.44×），在 0.15×～1.00× CFD 舵效不确定度下内/外环均保持正稳定裕度；
  *   - 配套斜率限幅放宽至 5 µs/ms（每 20 ms PWM 周期可达 100 µs ≈ 6.7°），避免大幅修正引入额外限速滞后。 */
-#define F103_GUIDE_KW_PITCH_Q4 224 /* 俯仰内环 14.0 /s，Q4 */
-#define F103_GUIDE_KW_YAW_Q4 224   /* 偏航内环 14.0 /s，Q4（与俯仰对称，上限 ~229） */
+#define F103_GUIDE_KW_PITCH_Q4 272 /* 俯仰内环 17.00 /s，Q4（REC00035 双轴台架候选，原基线 224） */
+#define F103_GUIDE_KW_YAW_Q4 300   /* 偏航内环 18.75 /s，Q4（REC00035 双轴台架候选，原基线 224） */
 #define F103_GUIDE_V10  140        /* 中末段巡航速度调度基准 14.0 m/s（单位 0.1 m/s，REC00026 实飞估速） */
 #define F103_GUIDE_TIMEOUT_US 100000u
 #define F103_GUIDE_MAX_US 225
