@@ -51,11 +51,11 @@ static void check_frames(void)
     det_reset_tracking(); blank(); ring(101,90,6,6,255);
     dart_detection d = run(DET_SEARCH_FULL,1,1);
     check_box(d,101,90,6,6,20);
-    assert(next_region.x0 == 91 && next_region.y0 == 80 && next_region.x1 == 117 && next_region.y1 == 106);
+    assert(next_region.x0 == 69 && next_region.y0 == 66 && next_region.x1 == 139 && next_region.y1 == 120);
     blank(); ring(101,90,6,6,165); check_box(run(DET_SEARCH_ROI,1,0),101,90,6,6,36);
     blank(); ring(103,94,6,6,255); check_box(run(DET_SEARCH_ROI,1,1),103,94,6,6,20);
     /* ROI 截边后只能用当帧全图结果，不得拿 ROI 的边界封口。 */
-    blank(); ring(115,94,10,10,255); check_box(run(DET_SEARCH_FALLBACK,1,1),115,94,10,10,36);
+    blank(); ring(137,94,10,10,255); check_box(run(DET_SEARCH_FALLBACK,1,1),137,94,10,10,36);
     /* 偏心多孔、不同亮度以及外接白条。外部白光不得被吸入。 */
     det_reset_tracking(); blank(); ring(80,60,16,10,165);
     for (int y=61;y<68;++y) for (int x=81;x<87;++x) pixel(x,y,255);

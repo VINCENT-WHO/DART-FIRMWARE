@@ -21,7 +21,8 @@ class ParamSchemaTests(unittest.TestCase):
     def test_reads_all_real_repo_parameters(self):
         vals = ps.read_current_values(ROOT)
         self.assertEqual(len(vals), len(ps.PARAMETERS))
-        self.assertEqual(vals["DART_CAMERA_EXPOSURE_US"], 2400)
+        self.assertEqual(vals["DART_CAMERA_EXPOSURE_US"], 1600)
+        self.assertEqual(ps.PARAM_BY_ID["DART_CAMERA_EXPOSURE_US"]["default"], 1600)
         self.assertAlmostEqual(vals["DART_CAMERA_GAIN_RAW"], 2.0, places=3)
         self.assertAlmostEqual(vals["GUIDE_LOS_Q_ACC"], 10.0, places=3)
         self.assertAlmostEqual(vals["GUIDE_LOS_R"], 1.0, places=3)

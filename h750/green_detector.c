@@ -1,6 +1,6 @@
 /* RGB绿灯识别：YUYV转RGB -> 绿色8连通域 -> 局部中值支持度、信噪比和跳点筛选。
  * 仅在候选原框内补齐封闭孔洞，颜色证据与测量面积分开。
- * 检出后用1.5倍包围盒（每侧至少扩10像素）跨帧搜索，丢失/截断时回退全图。
+ * 检出后按包围盒和水平、垂直最小留边跨帧搜索，丢失/截断时回退全图。
  * 输入只读，不依赖HAL；矩形/文字由green_annotate另行绘制。 */
 #include "green_detector.h"
 #include <string.h>
@@ -43,11 +43,11 @@ static int region_is_full(const detection_region *r)
 }
 static detection_region expand_box(const dart_detection *d)
 {
-    /* 各边向外扩原尺寸的1/4，向上取整且至少10像素，中心不偏移。
+    /* 各边向外扩原尺寸的 1/4，向上取整并按轴设置最小留边。
      * 先扩再裁，触边时不把另一侧向内平移。 */
     int px = (d->box_w + 3) / 4, py = (d->box_h + 3) / 4;
-    if (px < DART_DET_ROI_MIN_PADDING) px = DART_DET_ROI_MIN_PADDING;
-    if (py < DART_DET_ROI_MIN_PADDING) py = DART_DET_ROI_MIN_PADDING;
+    if (px < DART_DET_ROI_MIN_PADDING_X) px = DART_DET_ROI_MIN_PADDING_X;
+    if (py < DART_DET_ROI_MIN_PADDING_Y) py = DART_DET_ROI_MIN_PADDING_Y;
     detection_region r = {d->box_x - px, d->box_y - py,
         d->box_x + d->box_w + px, d->box_y + d->box_h + py};
     if (r.x0 < 0) r.x0 = 0; if (r.y0 < 0) r.y0 = 0;

@@ -76,7 +76,7 @@ PARAMETERS: List[Dict[str, Any]] = [
         "step": 100,
         "fine_steps": [50, 100, 500],
         "decimals": 0,
-        "default": 2400,
+        "default": 1600,
         "desc": "OV5640 手动曝光时间，固件按行周期（19.7 µs/行）四舍五入为整数行。",
         "effect": "调大 → 画面更亮、远处小灯更易检出，但高速运动拖影与背景过曝增加；调小 → 抗运动模糊与抗环境光更强。",
     },

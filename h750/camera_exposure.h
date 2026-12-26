@@ -4,14 +4,14 @@
 
 /* 固定24MHz XCLK；PLL寄存器3034=1A,3035=11,3036=78,3037=13,3108=01。
  * sysclk=24MHz*120/3/1/2*2/5/2=96MHz，HTS=1892，行周期19.708333us。
- * 采用整数行曝光（与Linux OV5640驱动一致），2400us四舍五入为122行。
+ * 采用整数行曝光（与Linux OV5640驱动一致），1600us四舍五入为81行。
  * 3500..3502保存lines<<4，低4位保持0。参考：
  * https://github.com/torvalds/linux/blob/master/drivers/media/i2c/ov5640.c
  * ov5640_get_sysclk / ov5640_set_exposure / ov5640_set_autoexposure。 */
 #define DART_CAMERA_XCLK_HZ 24000000u
 #define DART_CAMERA_SYSCLK_HZ 96000000u
 #define DART_CAMERA_HTS 1892u
-#define DART_CAMERA_EXPOSURE_US 2400u
+#define DART_CAMERA_EXPOSURE_US 1600u
 /* 350A[1:0]:350B为10位增益，单位1/16倍；0x010 = 1x，0x020 = 2x，0x040 = 4x。 */
 #define DART_CAMERA_GAIN_RAW 32u
 #define DART_CAMERA_EXPOSURE_LINES ((uint32_t)(((uint64_t)DART_CAMERA_EXPOSURE_US * \

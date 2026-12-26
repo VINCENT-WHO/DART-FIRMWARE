@@ -625,7 +625,7 @@ static void write_profile_info(FIL *info)
         "漏检高亮列：上次命中中心±16像素内Y>=245的点数，空白为未测。SNR：对比度>=%u且>=%u倍标准差（下限%u）；长宽比阈值=%u。Kq=%u.%02u /s。\r\n"
         "视觉启动：帧完成相对触发>=%lu us；此前仅录像，DETECT路径=3、TIMING搜索模式=3、FILTER状态=9。\r\n"
         "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
-        "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，每侧至少扩展%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
+        "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，左右各至少扩%u像素、上下各至少扩%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
         (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
         (unsigned long)DART_CAMERA_EXPOSURE_NS,(unsigned long)camera_exposure_verified,
         (unsigned long)DART_CAMERA_GAIN_RAW,
@@ -633,7 +633,8 @@ static void write_profile_info(FIL *info)
         DART_DET_FILL_HOLES,DART_DET_AREA_MIN,DART_DET_KEEP_MISSES,DART_DET_SMALL_JUMP_PX,
         DART_DET_SNR_DELTA,DART_DET_SNR_K,DART_DET_SNR_SIGMA_FLOOR,DART_DET_ASPECT_MAX,
         kq100 / 100u, kq100 % 100u,
-        (unsigned long)guide_vision_start_us(automatic), (unsigned)DART_DET_ROI_MIN_PADDING);
+        (unsigned long)guide_vision_start_us(automatic),
+        (unsigned)DART_DET_ROI_MIN_PADDING_X, (unsigned)DART_DET_ROI_MIN_PADDING_Y);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
     uint32_t skipped = filter_log.status_count[GF_SKIPPED];
     uint32_t estimates = filter_log.attempts - skipped;
@@ -908,9 +909,9 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
             (unsigned long)DART_CAMERA_EXPOSURE_RAW,(unsigned long)camera_exposure_verified,
             (unsigned long)DART_CAMERA_GAIN_RAW);
         log_event(config);
-        snprintf(config,sizeof(config),"RGB g=%u excess=%u margin=%u area=%u..%u pad=%u fill=%u",
+        snprintf(config,sizeof(config),"RGB g=%u excess=%u margin=%u area=%u..%u pad_x=%u pad_y=%u fill=%u",
             DART_DET_G_MIN,DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
-            (unsigned)DART_DET_ROI_MIN_PADDING,DART_DET_FILL_HOLES);
+            (unsigned)DART_DET_ROI_MIN_PADDING_X,(unsigned)DART_DET_ROI_MIN_PADDING_Y,DART_DET_FILL_HOLES);
         log_event(config);
     }
     if (camera_mode) log_event("JPEG " JPEG_ENCODER_BACKEND " quality=75 subsampling=420");

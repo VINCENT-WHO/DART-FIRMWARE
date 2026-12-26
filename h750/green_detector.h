@@ -23,8 +23,9 @@
 /* 仅填充被本连通域封闭的内部。0=仅统计原始绿色，不做向外吸白。 */
 #define DART_DET_FILL_HOLES 1
 #define DART_DET_AREA_MAX (DART_DET_PIXELS * 8u / 100u)
-/* ROI每侧至少扩展10像素；更大目标仍按原尺寸1/4扩展，最后裁到图像边界。 */
-#define DART_DET_ROI_MIN_PADDING 10
+/* ROI 左右、上下各自的最小留边。大目标按宽高的 1/4 扩展，再裁到图像边界。 */
+#define DART_DET_ROI_MIN_PADDING_X 32
+#define DART_DET_ROI_MIN_PADDING_Y 24
 /* 仅限制弱小候选；保留最近实测位置，不用预测点替代本帧观测。 */
 #define DART_DET_SMALL_JUMP_PX 48
 #define DART_DET_KEEP_MISSES 3u       /* 以实际处理帧计，非相机标称帧率 */
@@ -64,7 +65,7 @@ typedef struct {
 /* 在 YUV422 帧上执行完整检测。返回 0 成功，非 0 参数错误。 */
 int green_detect(const uint8_t *yuv422, dart_detection *out);
 /* 单路跨帧ROI与短时位置记忆：新会话/换输入源时重置，下一帧全图搜索。
- * 检出后按包围盒中心放大1.5倍且每侧至少扩10像素；越界直接裁边。
+ * 检出后以包围盒中心扩展，分别应用水平、垂直最小留边，越界直接裁边。
  * 局部丢失或触碰内部边界时当帧回退全图。 */
 void det_reset_tracking(void);
 
