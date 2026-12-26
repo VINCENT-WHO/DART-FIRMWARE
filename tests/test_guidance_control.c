@@ -75,9 +75,10 @@ static void test_guidance_kf_and_range(void)
         assert(guide_step(&g) == 1 && g.active == 1);
         g.since_trigger_us += 25000u;
     }
-    /* 目标值 -GUIDE_KQ * 10 = -80 °/s；100 ms 内应至少收敛至 80% 以上（旧参数仅 ~17%）。 */
-    assert(g.w_ref_yaw < -64.0f && g.w_ref_yaw > -105.0f);
-    assert(g.w10[1] < -640);
+    /* 按阶跃目标归一化，避免把滤波响应测试绑定在某个外环增益上。 */
+    float response = g.w_ref_yaw / (-GUIDE_KQ * g.yaw_deg);
+    assert(response > 0.8f && response < 1.3f);
+    assert(g.w10[1] == lroundf(fmaxf(g.w_ref_yaw, -GUIDE_W_MAX_DPS) * 10.0f));
 
     /* 保持窗口结束后释放俯仰和偏航。 */
     int16_t held_wz = g.w10[1];
@@ -92,6 +93,25 @@ static void test_guidance_kf_and_range(void)
         g.since_trigger_us += 25000u;
     }
     assert(g.release && g.w10[0] == 0 && g.w10[1] == 0);
+}
+
+static void test_guidance_gain_and_limit(void)
+{
+    /* 每次从首个有效观测开始，单独检查两轴比例、符号及下发限幅。 */
+    const float angles[] = {-20.0f, -5.0f, 5.0f, 20.0f};
+    for (unsigned i = 0; i < sizeof angles / sizeof angles[0]; ++i) {
+        guide_state g;
+        guide_reset(&g);
+        g.found = 1;
+        g.dt_us = 20000u;
+        g.since_trigger_us = GUIDE_START_US;
+        g.pitch_deg = GUIDE_CAM_TILT_DEG + angles[i];
+        g.yaw_deg = angles[i];
+        assert(guide_step(&g));
+        float rate = fminf(fabsf(angles[i]) * GUIDE_KQ, GUIDE_W_MAX_DPS);
+        assert(g.w10[0] == lroundf(copysignf(rate, angles[i]) * 10.0f));
+        assert(g.w10[1] == -g.w10[0]);
+    }
 }
 
 static void test_f103_control_math(void)
@@ -237,6 +257,7 @@ int main(void)
     assert(guide_session_enabled(1, 1, 1));
     test_vision_los();
     test_guidance_kf_and_range();
+    test_guidance_gain_and_limit();
     test_f103_control_math();
     test_roll_mix();
     test_mix_bounds();

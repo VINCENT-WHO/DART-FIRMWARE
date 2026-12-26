@@ -19,7 +19,7 @@
 
 /* 导引律：追踪法 ω_ref = Kq · q。
  * 比例导引（PN）已于 2026-12-10 移除，需要对比时从提交 734da87 取回。 */
-#define GUIDE_KQ            8.0f       /* 外环增益 /s（τ≈95ms，相位裕度约 45°） */
+#define GUIDE_KQ            12.0f      /* 俯仰、偏航共用的外环增益 /s，闭环稳定性待验证 */
 #define GUIDE_LOS_LP_MS     0.0f       /* 0=旁路低通，只用卡尔曼（避免串联滞后） */
 #define GUIDE_LOS_Q_ACC     10.0f      /* 视线角过程加速度噪声谱密度 rad²/s³（滞后约 20~30 ms） */
 #define GUIDE_LOS_R         1e-4f      /* 视线角观测噪声方差 rad²（约 0.6°，可按静止实测微调） */
