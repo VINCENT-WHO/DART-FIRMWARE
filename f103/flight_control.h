@@ -243,6 +243,13 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
     u = f103_roll_step(&f->roll, wx10, f->roll_est.angle_udeg / 1000,
                        F103_ROLL_KP_Q4, F103_ROLL_KD_Q8, F103_ROLL_ANGLE_KP_Q8,
                        f103_servo_limit(F103_ROLL_LIMIT_US), F103_ROLL_SIGN);
+#if F103_ROLL_STOP_US > 0u
+    /* 保留滚转观测量与滤波日志更新，但在截止时刻后将滚转指令归零，避免末段挤压偏航行程。 */
+    if ((uint32_t)(s->time_us - f->launch_us) >= F103_ROLL_STOP_US) {
+        u = 0;
+        f->roll.offset = 0;
+    }
+#endif
 #endif
 #if F103_GUIDE_ENABLE
     /* 1 kHz 侧向加速度低通自触发起持续预热，确保 0.8 s 接管时零瞬态。 */
@@ -259,11 +266,16 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
         }
         /* 右手系绕 +Y 为低头正（REC00020 实飞验证：低头 gyro[1]>0、抬头 gyro[1]<0）；
          * w10[0] 以抬头为正，取 -gyro[1] 作为抬头角速度反馈，保证俯仰内环为负反馈。 */
-        int32_t ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
+        int32_t ep = 0;
+#if F103_GUIDE_PITCH_ENABLE
+        ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
+#endif
         f->roll_transition = 1;
         if (f->guide_is_pn) {
             int32_t r_dps10 = -f103_gyro_raw_to_dps10(s->gyro[2]);
-            f103_guide_pn_alloc_step(ep, f->yaw_ay_mmps2, ay_filt_mmps2, r_dps10, u, f->offset);
+            unsigned ff_enable = (uint32_t)(s->time_us - f->launch_us) >= F103_PN_FF_START_US;
+            f103_guide_pn_alloc_step_gated(ep, f->yaw_ay_mmps2, ay_filt_mmps2, r_dps10,
+                                           ff_enable, u, f->offset);
         } else {
             int32_t ey = (f->w10[1] - f103_gyro_raw_to_dps10(s->gyro[2])) * F103_GUIDE_SIGN_YAW;
             f103_guide_alloc_step(ep, ey, u, f->offset);

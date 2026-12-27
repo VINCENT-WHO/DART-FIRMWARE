@@ -125,8 +125,21 @@ int main(void)
         test_closed_loop(nominal, 800, guide);
         /* 低舵效敏感性。历史 YAML 的四片 8° 示例与单片力矩推算不一致，分开验证。 */
         test_closed_loop(0.75*nominal, 1200, guide);
+#if F103_ROLL_STOP_US == 0u || F103_ROLL_STOP_US >= 3000000u
         test_closed_loop(1190.0/(8*15), 3000, guide);
+#endif
     }
+#if F103_ROLL_STOP_US > 0u
+    /* 验证滚转控制在 F103_ROLL_STOP_US 之后严格归零（不再挤压偏航舵量）。 */
+    {
+        f103_flight f = {.launched=1};
+        tick(&f, F103_ROLL_STOP_US - 1000u, (int16_t)lround(100.0*32768/2000), 0, DART_LED_RECORDING);
+        assert(f.roll.offset != 0);
+        tick(&f, F103_ROLL_STOP_US, (int16_t)lround(100.0*32768/2000), 0, DART_LED_RECORDING);
+        assert(f.roll.offset == 0);
+        for (unsigned i=0; i<4; ++i) assert(f.offset[i] == 0);
+    }
+#endif
     puts("PASS: relative roll PD, zero bias, gaps, saturation, handover and model response");
     return 0;
 }

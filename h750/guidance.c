@@ -37,23 +37,22 @@ static void kf2_update(kf2 *k, float meas, float r)
     k->p00 *= scale;
 }
 
-/* 变步长二阶 α-β 水平惯性视线角速率观测器（方案 A 外围滤波） */
+/* 变步长二状态卡尔曼水平惯性视线角速率观测器（方案 A 外环滤波，状态 [λ_deg, λ̇_dps]） */
 typedef struct {
     uint8_t  state;          /* GUIDE_AB_* */
     uint8_t  reject_cnt;
     uint8_t  frozen;
     uint8_t  have_unwrap;
-    float    lam_hat;        /* deg，右正连续展开 */
-    float    lam_dot_hat;    /* deg/s，右正 */
+    kf2      kf;             /* x0=lam_hat (deg), x1=lam_dot_hat (deg/s) */
     float    last_unwrap;    /* 上一次展开后的观测角，防止 ±180° 跳变 */
     uint32_t last_cap_us;    /* 上一次被采信有效帧的 since_trigger_us */
-} pn_ab_observer;
+} pn_kf_observer;
 
 /* 各通道的滤波器与内部状态 */
 static kf2 k_los_yaw, k_los_pitch, k_range;
 static float los_lp[2];          /* 视线角低通状态（rad） */
 static uint32_t lost_us;         /* 连续丢目标累计时间 */
-static pn_ab_observer pn_obs;
+static pn_kf_observer pn_obs;
 
 static int primed, range_primed;
 
@@ -83,8 +82,20 @@ void guide_reset(guide_state *g)
     memset(&pn_obs, 0, sizeof(pn_obs));
 }
 
-/* 更新变步长 α-β 惯性视线观测器；返回本帧是否被残差门限拒收。 */
-static uint8_t pn_ab_step(pn_ab_observer *o, int found, float lam_raw_deg,
+static void pn_kf_init_anchor(pn_kf_observer *o, float lam_meas, uint32_t cap_us)
+{
+    o->kf.x0 = lam_meas;
+    o->kf.x1 = 0.0f;
+    o->kf.p00 = GUIDE_PN_KF_R_DEG2;
+    o->kf.p01 = 0.0f;
+    o->kf.p11 = GUIDE_PN_KF_INIT_P11;
+    o->last_cap_us = cap_us;
+    o->reject_cnt = 0;
+    o->state = GUIDE_AB_INIT1;
+}
+
+/* 更新变步长二状态卡尔曼惯性视线观测器；返回本帧是否被残差门限拒收。 */
+static uint8_t pn_kf_step(pn_kf_observer *o, int found, float lam_raw_deg,
                           float area_px2, uint32_t cap_us, uint32_t miss_us,
                           float *lam_unwrapped_out)
 {
@@ -104,7 +115,7 @@ static uint8_t pn_ab_step(pn_ab_observer *o, int found, float lam_raw_deg,
         o->last_unwrap = lam_meas;
         o->have_unwrap = 1;
     }
-    if (lam_unwrapped_out) *lam_unwrapped_out = found ? lam_meas : o->lam_hat;
+    if (lam_unwrapped_out) *lam_unwrapped_out = found ? lam_meas : o->kf.x0;
 
     if (o->frozen) {
         /* 冻结期保持 λ̇_hat 不更新，防止近距 1/R 发散与视差打满舵。 */
@@ -113,55 +124,52 @@ static uint8_t pn_ab_step(pn_ab_observer *o, int found, float lam_raw_deg,
 
     if (found) {
         if (o->state == GUIDE_AB_UNINIT) {
-            o->lam_hat = lam_meas;
-            o->lam_dot_hat = 0.0f;
-            o->last_cap_us = cap_us;
-            o->reject_cnt = 0;
-            o->state = GUIDE_AB_INIT1;
+            pn_kf_init_anchor(o, lam_meas, cap_us);
         } else {
             uint32_t d_us = cap_us - o->last_cap_us;
             float dt_v = (float)d_us * 1e-6f;
             if (dt_v > 0.25f) {
                 /* 间隔过长，重新初始化避免跨大缺口虚假差分。 */
-                o->lam_hat = lam_meas;
-                o->lam_dot_hat = 0.0f;
-                o->last_cap_us = cap_us;
-                o->reject_cnt = 0;
-                o->state = GUIDE_AB_INIT1;
+                pn_kf_init_anchor(o, lam_meas, cap_us);
             } else if (dt_v > 0.005f) {
                 if (o->state == GUIDE_AB_INIT1) {
-                    o->lam_dot_hat = clampf((lam_meas - o->lam_hat) / dt_v,
-                                            -GUIDE_PN_INIT_LD_MAX_DPS, GUIDE_PN_INIT_LD_MAX_DPS);
-                    o->lam_hat = lam_meas;
+                    o->kf.x1 = clampf((lam_meas - o->kf.x0) / dt_v,
+                                      -GUIDE_PN_INIT_LD_MAX_DPS, GUIDE_PN_INIT_LD_MAX_DPS);
+                    o->kf.x0 = lam_meas;
+                    /* 两点差分初始化对应的精确协方差（含 dt_v 过程噪声项）。 */
+                    o->kf.p00 = GUIDE_PN_KF_R_DEG2;
+                    o->kf.p01 = GUIDE_PN_KF_R_DEG2 / dt_v;
+                    o->kf.p11 = (2.0f * GUIDE_PN_KF_R_DEG2) / (dt_v * dt_v) + GUIDE_PN_KF_Q_ACC * dt_v;
                     o->last_cap_us = cap_us;
                     o->reject_cnt = 0;
                     o->state = GUIDE_AB_RUNNING;
                 } else {
-                    float lam_pred = o->lam_hat + o->lam_dot_hat * dt_v;
-                    float res = lam_meas - lam_pred;
-                    if (fabsf(res) <= GUIDE_PN_RES_GATE_DEG) {
-                        o->lam_hat = lam_pred + GUIDE_PN_AB_ALPHA * res;
-                        o->lam_dot_hat = clampf(o->lam_dot_hat + (GUIDE_PN_AB_BETA / dt_v) * res,
-                                                -GUIDE_PN_LD_MAX_DPS, GUIDE_PN_LD_MAX_DPS);
+                    /* 在副本上按真实间隔 dt_v 预测，被拒收时不污染已提交状态与协方差。 */
+                    kf2 pred = o->kf;
+                    kf2_predict(&pred, dt_v, GUIDE_PN_KF_Q_ACC);
+                    float res = lam_meas - pred.x0;
+                    float s = pred.p00 + GUIDE_PN_KF_R_DEG2;
+                    float gate = 3.0f * sqrtf(s > 0.0f ? s : 0.0f);
+                    if (gate < GUIDE_PN_RES_GATE_DEG) gate = GUIDE_PN_RES_GATE_DEG;
+                    if (fabsf(res) <= gate) {
+                        kf2_update(&pred, lam_meas, GUIDE_PN_KF_R_DEG2);
+                        pred.x1 = clampf(pred.x1, -GUIDE_PN_LD_MAX_DPS, GUIDE_PN_LD_MAX_DPS);
+                        o->kf = pred;
                         o->reject_cnt = 0;
                         o->last_cap_us = cap_us;
                     } else {
                         rejected = 1;
                         if (++o->reject_cnt >= GUIDE_PN_REJECT_RESET) {
-                            o->lam_hat = lam_meas;
-                            o->lam_dot_hat = 0.0f;
-                            o->reject_cnt = 0;
-                            o->last_cap_us = cap_us;
-                            o->state = GUIDE_AB_INIT1;
+                            pn_kf_init_anchor(o, lam_meas, cap_us);
                         }
                     }
                 }
             }
         }
-    } else if (o->state == GUIDE_AB_RUNNING) {
-        /* 丢帧滑行：短缺帧轻度衰减保持，连续超过 150 ms 加速平滑衰减归零。 */
-        float decay = (miss_us > GUIDE_PN_DECAY_START_US) ? GUIDE_PN_DECAY_FAST : GUIDE_PN_MISS_DECAY;
-        o->lam_dot_hat *= decay;
+    } else if (o->state == GUIDE_AB_RUNNING && miss_us > GUIDE_PN_DECAY_START_US) {
+        /* 短丢帧（≤150 ms）保持 λ̇_hat 不衰减，恢复帧由 KF 按真实 dt_v 自动增大增益拉齐；
+         * 连续丢帧超过 150 ms 后平滑衰减归零，避免释放前硬跳变。 */
+        o->kf.x1 *= GUIDE_PN_DECAY_FAST;
     }
 
     return rejected;
@@ -172,7 +180,7 @@ int guide_step(guide_state *g)
     /* 即使其他调用者直接送入早期观测，也不推进视线角、距离、α-β 或丢失计时。 */
     if (g->since_trigger_us < guide_vision_start_us(1)) {
         g->active = 0;
-        g->use_pn = GUIDE_YAW_MODE_PN_ACCEL ? 1 : 0;
+        g->use_pn = (GUIDE_YAW_MODE == 1) ? 1 : 0;
         return 0;
     }
     float dt = (float)g->dt_us * 1e-6f;
@@ -218,11 +226,11 @@ int guide_step(guide_state *g)
         }
     }
 
-    /* 方案 A 偏航变步长 α-β 惯性视线观测器：自 0.70 s 视觉启动起同步预热。 */
+    /* 方案 A 偏航变步长二状态 KF 惯性视线观测器：自 0.70 s 视觉启动起同步预热。 */
     uint32_t next_lost_us = g->found ? 0u : (lost_us + g->dt_us);
     float lam_input_deg = g->los_inertial_valid ? g->los_horiz_deg : g->yaw_deg;
     float lam_unwrapped = 0.0f;
-    uint8_t rejected = pn_ab_step(&pn_obs, g->found, lam_input_deg, g->area_px2,
+    uint8_t rejected = pn_kf_step(&pn_obs, g->found, lam_input_deg, g->area_px2,
                                   g->since_trigger_us, next_lost_us, &lam_unwrapped);
 
     const float d2r = 0.0174532925f;
@@ -231,13 +239,13 @@ int guide_step(guide_state *g)
     g->vc_mps = -k_range.x1;
     g->los_rate_pitch = k_los_pitch.x1;
     g->lam_meas_deg = lam_unwrapped;
-    g->lam_hat_deg = pn_obs.lam_hat;
-    g->lam_dot_hat_dps = pn_obs.lam_dot_hat;
+    g->lam_hat_deg = pn_obs.kf.x0;
+    g->lam_dot_hat_dps = pn_obs.kf.x1;
     g->ab_state = pn_obs.frozen ? GUIDE_AB_FROZEN : pn_obs.state;
     g->pn_frozen = pn_obs.frozen;
     g->pn_rejected = rejected;
-    g->los_rate_yaw = GUIDE_YAW_MODE_PN_ACCEL ? (pn_obs.lam_dot_hat * d2r) : k_los_yaw.x1;
-    g->use_pn = GUIDE_YAW_MODE_PN_ACCEL ? 1 : 0;
+    g->los_rate_yaw = (GUIDE_YAW_MODE != 0) ? (pn_obs.kf.x1 * d2r) : k_los_yaw.x1;
+    g->use_pn = (GUIDE_YAW_MODE == 1) ? 1 : 0;
 
     /* 视觉已启动，但到达接管时间之前只预热滤波，不出指令（包括释放）。 */
     if (g->since_trigger_us < GUIDE_START_US) {
@@ -258,12 +266,20 @@ int guide_step(guide_state *g)
             g->active = 1;
             return 1;
         }
-#if GUIDE_YAW_MODE_PN_ACCEL
-        /* 丢帧滑行期间俯仰保持上一帧指令，偏航按衰减/冻结后的 λ̇_hat 更新过载指令。 */
-        float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.lam_dot_hat * d2r),
+#if GUIDE_YAW_MODE == 1
+        /* 丢帧滑行期间俯仰保持上一帧指令，偏航按保持/衰减/冻结后的 λ̇_hat 更新过载指令。 */
+        float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.kf.x1 * d2r),
                               -GUIDE_PN_AY_MAX_MPS2, GUIDE_PN_AY_MAX_MPS2);
         g->ay_cmd_mps2 = ay_cmd;
         g->ay_cmd_mmps2 = (int16_t)lroundf(ay_cmd * 1000.0f);
+#elif GUIDE_YAW_MODE == 2
+        /* 丢帧滑行期间偏航按保持/衰减/冻结后的 λ̇_hat 更新 PN-Rate 角速率指令（左正）。 */
+        float r_cmd = clampf(GUIDE_PN_RATE_N * pn_obs.kf.x1,
+                             -GUIDE_PN_RATE_MAX_DPS, GUIDE_PN_RATE_MAX_DPS);
+        g->w_ref_yaw = -r_cmd;
+        g->w10[1] = (int16_t)lroundf(-r_cmd * 10.0f);
+        g->ay_cmd_mps2 = 0.0f;
+        g->ay_cmd_mmps2 = 0;
 #endif
         g->active = 1;
         return 1;
@@ -276,9 +292,9 @@ int guide_step(guide_state *g)
     g->w_ref_pitch = w_ref_pitch;
     g->w10[0] = (int16_t)lroundf(clampf(w_ref_pitch, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
 
-#if GUIDE_YAW_MODE_PN_ACCEL
+#if GUIDE_YAW_MODE == 1
     /* 方案 A（过载反馈 PN）：ay_cmd = clamp(N' · V0 · λ̇_hat, ±ay_max)，右正。 */
-    float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.lam_dot_hat * d2r),
+    float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.kf.x1 * d2r),
                           -GUIDE_PN_AY_MAX_MPS2, GUIDE_PN_AY_MAX_MPS2);
     g->ay_cmd_mps2 = ay_cmd;
     g->ay_cmd_mmps2 = (int16_t)lroundf(ay_cmd * 1000.0f);
@@ -286,6 +302,15 @@ int guide_step(guide_state *g)
     float w_ref_yaw_diag = -GUIDE_KQ * k_los_yaw.x0 * r2d;
     g->w_ref_yaw = w_ref_yaw_diag;
     g->w10[1] = (int16_t)lroundf(clampf(w_ref_yaw_diag, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
+#elif GUIDE_YAW_MODE == 2
+    /* 方案 B（PN-Rate 直接角速率）：r_cmd = clamp(N_rate · λ̇_hat, ±r_max) 右正，
+     * 经 DART_GUIDE 按左正下发给 F103 纯 (r_cmd - r) 阻尼内环（不经 ay_R 环）。 */
+    float r_cmd = clampf(GUIDE_PN_RATE_N * pn_obs.kf.x1,
+                         -GUIDE_PN_RATE_MAX_DPS, GUIDE_PN_RATE_MAX_DPS);
+    g->w_ref_yaw = -r_cmd;
+    g->w10[1] = (int16_t)lroundf(-r_cmd * 10.0f);
+    g->ay_cmd_mps2 = 0.0f;
+    g->ay_cmd_mmps2 = 0;
 #else
     float w_ref_yaw = -GUIDE_KQ * k_los_yaw.x0 * r2d;
     g->w_ref_yaw = w_ref_yaw;

@@ -51,43 +51,46 @@ static const uint32_t f103_neutral_us[4] = {
  * 角度 PD 的 D 项与速率环的 P 项共用 Kω，避免重复叠加阻尼。
  * 角度由独立观测量给出，取代原来延时投入、饱和时冻结的速率积分。 */
 #define F103_ROLL_ENABLE 1        /* 1=自动控制窗口内从触发起持续稳滚 */
+#define F103_ROLL_STOP_US 1200000u /* 相对发射触发后停止滚转控制的时刻（1.20 s；0=全程启用），释放全部行程给偏航 */
 #define F103_ROLL_ANGLE_KP_Q8 576 /* Kθ，单位 µs/°，Q8 */
 #define F103_ROLL_KP_Q4 7         /* Kω，单位 µs/(°/s)，Q4 */
 #define F103_ROLL_KD_Q8 3         /* Kα，单位 µs/(°/s²)，Q8 */
-#define F103_ROLL_LIMIT_US 225    /* 单路最大偏置 15° */
+#define F103_ROLL_LIMIT_US 300    /* 单路最大偏置 20° */
 #define F103_ROLL_SIGN 1
 #define F103_ROLL_LPF_SHIFT 3     /* 速率一阶低通，时间常数约 8 ms */
 #define F103_ROLL_DIFF_SHIFT 4    /* 微分用慢低通，时间常数 2^4 = 16 ms */
 #define F103_ROLL_ACC_SHIFT 2     /* 加速度再平滑，约 4 ms */
 #define F103_ROLL_ACC_LIMIT 10000 /* 加速度限幅 1000 °/s²（0.1 °/s² 单位） */
 /* 导引叠加在滚转共模上，丢目标释放或断流时撤掉俯仰和偏航。 */
-#define F103_GUIDE_ENABLE 1   /* 1=允许叠加追踪法导引 */
+#define F103_GUIDE_ENABLE 1       /* 1=允许叠加导引 */
+#define F103_GUIDE_PITCH_ENABLE 0 /* 0=暂时关闭俯仰导引与俯仰阻尼（P=0，全余量让给滚转+偏航）；1=恢复俯仰 */
 /* 导引内环：α = Kw·Δω → M = I·α → δ = B⁺·M / (V/17)² → µs = 15δ
  * 基于 REC00026 实飞辩识（中末段空速 ~14 m/s、短周期固有频率 ~7.3–7.7 rad/s、实测舵机总滞后 ~25–30 ms）：
  *   - 速度调度基准 V 由 17.0 m/s 改按中末段实飞巡航速度 14.0 m/s（自动放大 (17/14)² ≈ 1.47×）；
  *   - 两轴内环增益对称设为 14.0 /s（Q4=224，贴近单轴理论 45° 相位裕度上限 ~14.3 /s）；
  *   - 等效标称增益 20.6 /s（为 REC00026 的 3.44×），在 0.15×～1.00× CFD 舵效不确定度下内/外环均保持正稳定裕度；
  *   - 配套斜率限幅放宽至 5 µs/ms（每 20 ms PWM 周期可达 100 µs ≈ 6.7°），避免大幅修正引入额外限速滞后。 */
-#define F103_GUIDE_KW_PITCH_Q4 272 /* 俯仰内环 17.00 /s，Q4（REC00035 双轴台架候选，原基线 224） */
-#define F103_GUIDE_KW_YAW_Q4 300   /* 偏航内环 18.75 /s，Q4（REC00035 双轴台架候选，原基线 224） */
+#define F103_GUIDE_KW_PITCH_Q4 272 /* 俯仰内环 17.00 /s，Q4（暂由 F103_GUIDE_PITCH_ENABLE=0 屏蔽，恢复时保留原值） */
+#define F103_GUIDE_KW_YAW_Q4 450   /* 偏航内环 28.125 /s，Q4（等效 K_r=1.3852 µs/(°/s)，REC00056 的 300 × 1.5） */
 #define F103_GUIDE_V10  140        /* 中末段巡航速度调度基准 14.0 m/s（单位 0.1 m/s，REC00026 实飞估速） */
 #define F103_GUIDE_TIMEOUT_US 100000u
-#define F103_GUIDE_MAX_US 225
+#define F103_GUIDE_MAX_US 300     /* 三轴混控单路最大偏置 20° */
 /* 斜率限制 5 µs/ms（20 ms 内最多 100 µs ≈ 6.7°），兼顾响应速度与齿轮保护。 */
 #define F103_GUIDE_SLEW_US 5
 #define F103_GUIDE_SIGN_PITCH 1
 #define F103_GUIDE_SIGN_YAW 1
 
 /* 方案 A 偏航过载反馈 PN + 陀螺阻尼内环参数（1 kHz，F103 定点实现）：
- *   u_yaw_right = Ka_ff * ay_cmd + Ka_fb * (ay_cmd - ay_R_filt) - Kd_r * r
+ *   u_yaw_right = (t >= 1.2 s ? Ka_ff * ay_cmd : 0) + Ka_fb * (ay_cmd - ay_R_filt) - Kd_r * r
  *   - ay_R_filt = LPF_15Hz(-(acc_y - acc_y_bias) * 9.80665)，1 kHz 一阶低通 a = 1/12 (tau = 11 ms, fc ≈ 14.5 Hz)
  *   - r = -gyro_z（右转角速度，°/s）
  *   - Y_f103 = -u_yaw_right（左转为正），与俯仰 P、滚转 R 共用同一正交混控器与斜率/限幅保护。 */
-#define F103_PN_KA_FF_Q4        448 /* 过载前馈增益 Ka_ff = 28.00 µs/(m/s²)，Q4 */
-#define F103_PN_KA_FB_Q4        352 /* 过载反馈增益 Ka_fb = 22.00 µs/(m/s²)，Q4 */
-#define F103_PN_KD_R_Q8         236 /* 偏航陀螺阻尼 Kd_r = 0.921875 µs/(°/s)，Q8（标称 0.92） */
-#define F103_PN_AY_LPF_DIV       12 /* 1 kHz 侧向加速度一阶低通分母（tau = 11 ms，fc ≈ 14.5 Hz） */
-#define F103_PN_AY_BIAS_MAX_LSB  68 /* 静止窗 Y 轴加速度零偏保护上限（±68 LSB ≈ ±0.05 g） */
+#define F103_PN_KA_FF_Q4        224      /* 过载前馈增益 Ka_ff = 14.00 µs/(m/s²)，Q4（原 28.0 乘 0.5） */
+#define F103_PN_FF_START_US     1200000u /* 过载前馈启用时刻（相对发射触发 1.20 s，此前仅反馈 + 阻尼） */
+#define F103_PN_KA_FB_Q4        352      /* 过载反馈增益 Ka_fb = 22.00 µs/(m/s²)，Q4 */
+#define F103_PN_KD_R_Q8         236      /* 偏航陀螺阻尼 Kd_r = 0.921875 µs/(°/s)，Q8（标称 0.92） */
+#define F103_PN_AY_LPF_DIV       12      /* 1 kHz 侧向加速度一阶低通分母（tau = 11 ms，fc ≈ 14.5 Hz） */
+#define F103_PN_AY_BIAS_MAX_LSB  68      /* 静止窗 Y 轴加速度零偏保护上限（±68 LSB ≈ ±0.05 g） */
 
 /* BMI088 陀螺仪配置为 0x0F=0x00（±2000 °/s），换算为 0.1 °/s 单位。 */
 static inline int32_t f103_gyro_raw_to_dps10(int32_t raw)
@@ -203,30 +206,45 @@ static inline void f103_guide_alloc_step(int32_t ep, int32_t ey, int32_t roll,
                   f103_servo_limit(F103_GUIDE_MAX_US), F103_GUIDE_SLEW_US, out);
 }
 
-/* 方案 A 混控步进：俯仰沿用角速度内环，偏航执行 1 kHz 过载反馈 + 陀螺阻尼。
+/* 方案 A 混控步进：俯仰沿用角速度内环，偏航执行 1 kHz 过载反馈 + 陀螺阻尼（1.2 s 后投入前馈）。
  * - ay_cmd_mmps2 / ay_filt_mmps2 均为向右为正（mm/s²）；
  * - r_dps10 为右转角速度（-gyro_z，0.1 °/s）；
- * - 统一进入 f103_mix_step，保留滚转优先、±225 µs 限幅与 5 µs/ms 斜率保护。 */
-static inline int32_t f103_pn_yaw_us(int32_t ay_cmd_mmps2, int32_t ay_filt_mmps2, int32_t r_dps10)
+ * - ff_enable=0 时旁路前馈，仅执行过载反馈与陀螺阻尼；
+ * - 统一进入 f103_mix_step，保留滚转优先、±300 µs 限幅与 5 µs/ms 斜率保护。 */
+static inline int32_t f103_pn_yaw_us_gated(int32_t ay_cmd_mmps2, int32_t ay_filt_mmps2,
+                                           int32_t r_dps10, unsigned ff_enable)
 {
     int32_t ay_err = ay_cmd_mmps2 - ay_filt_mmps2;
-    int64_t num = ((int64_t)F103_PN_KA_FF_Q4 * ay_cmd_mmps2 * 16
+    int32_t ka_ff_q4 = ff_enable ? F103_PN_KA_FF_Q4 : 0;
+    int64_t num = ((int64_t)ka_ff_q4 * ay_cmd_mmps2 * 16
                  + (int64_t)F103_PN_KA_FB_Q4 * ay_err * 16
                  - (int64_t)F103_PN_KD_R_Q8 * r_dps10 * 100)
                  * F103_GUIDE_SIGN_YAW;
     return (int32_t)((num + (num < 0 ? -128000 : 128000)) / 256000);
 }
 
-static inline void f103_guide_pn_alloc_step(int32_t ep, int32_t ay_cmd_mmps2,
-                                            int32_t ay_filt_mmps2, int32_t r_dps10,
-                                            int32_t roll, int32_t out[4])
+static inline int32_t f103_pn_yaw_us(int32_t ay_cmd_mmps2, int32_t ay_filt_mmps2, int32_t r_dps10)
+{
+    return f103_pn_yaw_us_gated(ay_cmd_mmps2, ay_filt_mmps2, r_dps10, 1u);
+}
+
+static inline void f103_guide_pn_alloc_step_gated(int32_t ep, int32_t ay_cmd_mmps2,
+                                                  int32_t ay_filt_mmps2, int32_t r_dps10,
+                                                  unsigned ff_enable, int32_t roll, int32_t out[4])
 {
     const int32_t kq8 = F103_GUIDE_V10 * F103_GUIDE_V10 * 256 / (170 * 170);
     const int32_t divisor = (65536 * 16 / 256 * 100) * (kq8 ? kq8 : 1);
     int32_t p_us = (int32_t)(((int64_t)f103_guide_bq(0, 0) * ep * F103_GUIDE_KW_PITCH_Q4) / divisor);
-    int32_t y_us = -f103_pn_yaw_us(ay_cmd_mmps2, ay_filt_mmps2, r_dps10);
+    int32_t y_us = -f103_pn_yaw_us_gated(ay_cmd_mmps2, ay_filt_mmps2, r_dps10, ff_enable);
     f103_mix_step(roll, p_us - y_us, p_us + y_us,
                   f103_servo_limit(F103_GUIDE_MAX_US), F103_GUIDE_SLEW_US, out);
+}
+
+static inline void f103_guide_pn_alloc_step(int32_t ep, int32_t ay_cmd_mmps2,
+                                            int32_t ay_filt_mmps2, int32_t r_dps10,
+                                            int32_t roll, int32_t out[4])
+{
+    f103_guide_pn_alloc_step_gated(ep, ay_cmd_mmps2, ay_filt_mmps2, r_dps10, 1u, roll, out);
 }
 
 typedef struct {

@@ -178,8 +178,13 @@ static void test_pitch_gyro_damping(void)
     f103_receive_guide(&f, 0, 0, s.time_us);
     f103_flight_step(&f, DART_LED_RECORDING, &s);
     assert(f.guiding);
+#if F103_GUIDE_PITCH_ENABLE
     /* 低头时应输出抬头偏置 [+, +, -, -] 抑制低头。 */
     assert(f.offset[0] > 0 && f.offset[1] > 0 && f.offset[2] < 0 && f.offset[3] < 0);
+#else
+    /* 俯仰暂关时，零偏航指令下俯仰不输出任何差模（跟踪与阻尼均屏蔽）。 */
+    for (unsigned i = 0; i < 4; ++i) assert(f.offset[i] == 0);
+#endif
 
     /* 已以 100 °/s 低头且指令也要求 -100 °/s 低头时，误差接近零，不应继续放大输出。 */
     f103_flight f2 = {.launched = 1};
@@ -211,8 +216,16 @@ static void test_continuous_roll(void)
             assert(mixed.roll_est.angle_udeg==pure.roll_est.angle_udeg);
             assert(mixed.roll.offset==pure.roll.offset);
             assert(mixed.guiding==((t>=820 && t<1000) || (t>=1100 && t<1300)));
-            if (t==980 || t==1170 || t==1299) {
+            if (t==980 || t==1170) {
                 assert(sign*pure.roll.offset>0);
+                assert(mixed.offset[0]!=mixed.offset[2] && mixed.offset[1]!=mixed.offset[3]);
+            }
+            if (t==1299) {
+#if F103_ROLL_STOP_US > 0u
+                assert(pure.roll.offset==0 && mixed.roll.offset==0);
+#else
+                assert(sign*pure.roll.offset>0);
+#endif
                 assert(mixed.offset[0]!=mixed.offset[2] && mixed.offset[1]!=mixed.offset[3]);
             }
             if (t==1099 || t==1400) assert(!mixed.roll_transition);
@@ -259,6 +272,7 @@ static void test_pn_accel_inner_loop(void)
     assert(f.ay_est.filt_mmps2 >= 990 && f.ay_est.filt_mmps2 <= 1010);
 
     /* 下发方案 A 指令：pitch=0, ay_cmd=+2.0 m/s² (2000 mm/s²)，当前 r=+10 °/s (gyro[2]=-164) */
+    /* 1) 发射后 < 1.20 s：前馈未启用，仅反馈 + 阻尼：u = 22*(2.0 - 1.0) - 0.9219*10.0 = +13 µs */
     uint32_t t_now = 250000u;
     f103_receive_guide_pn(&f, 0, 2000, t_now);
     assert(f.guide_is_pn && f.have_guide && f.yaw_ay_mmps2 == 2000);
@@ -268,13 +282,25 @@ static void test_pn_accel_inner_loop(void)
         s.gyro[2] = -164; /* r ≈ +10.0 °/s */
         f103_flight_step(&f, DART_LED_RECORDING, &s);
     }
-    /* 理论值：u = 28*2.0 + 22*(2.0 - 1.0) - 0.9219*10.0 = 56 + 22 - 9.2 = +69 µs */
     assert(f.guiding);
-    assert(f.offset[0] >= 67 && f.offset[0] <= 71);
+    assert(f.offset[0] >= 11 && f.offset[0] <= 15);
+    assert(f.offset[0] == f.offset[3] && f.offset[1] == f.offset[2] && f.offset[0] == -f.offset[1]);
+
+    /* 2) 发射后 ≥ 1.20 s：前馈自动投入，u = 14*2.0 + 22*(2.0 - 1.0) - 0.9219*10.0 = +41 µs */
+    uint32_t t_ff = f.launch_us + F103_PN_FF_START_US;
+    f103_receive_guide_pn(&f, 0, 2000, t_ff);
+    for (unsigned ms = 0; ms < 40; ++ms) {
+        dart_imu s = sample(t_ff + ms * 1000u, 0);
+        s.accel[1] = -119;
+        s.gyro[2] = -164;
+        f103_flight_step(&f, DART_LED_RECORDING, &s);
+    }
+    assert(f.guiding);
+    assert(f.offset[0] >= 39 && f.offset[0] <= 43);
     assert(f.offset[0] == f.offset[3] && f.offset[1] == f.offset[2] && f.offset[0] == -f.offset[1]);
 
     /* 断流超时必须清除 guide_is_pn 与 yaw_ay_mmps2 并平滑退回滚转 */
-    dart_imu s_to = sample(t_now + 40000u + F103_GUIDE_TIMEOUT_US, 0);
+    dart_imu s_to = sample(t_ff + 40000u + F103_GUIDE_TIMEOUT_US, 0);
     f103_flight_step(&f, DART_LED_RECORDING, &s_to);
     assert(!f.guiding && !f.have_guide && !f.guide_is_pn && f.yaw_ay_mmps2 == 0);
 }

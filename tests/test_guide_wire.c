@@ -30,15 +30,19 @@ static void frame(guide_state *g, int found, uint32_t dt)
     if (guide_step(g)) assert(!guide_send(g, deliver));
     f103_flight_step(&f, DART_LED_RECORDING, &imu);
 }
+static int expected_roll_active(void)
+{
+    return F103_ROLL_STOP_US == 0u || (uint32_t)(imu.time_us - f.launch_us) < F103_ROLL_STOP_US;
+}
 static void assert_released(void)
 {
     assert(!f.neutral_requested && !f.have_guide && !f.guiding && !f.guide_is_pn);
-    assert(f.roll.lp_q && f.roll.offset);
+    assert(f.roll.lp_q && (expected_roll_active() ? f.roll.offset != 0 : f.roll.offset == 0));
     for (unsigned i=0; i<100 && f.roll_transition; ++i) {
         imu.time_us+=1000;
         f103_flight_step(&f,DART_LED_RECORDING,&imu);
     }
-    assert(!f.roll_transition && f.roll.offset);
+    assert(!f.roll_transition && (expected_roll_active() ? f.roll.offset != 0 : f.roll.offset == 0));
     for (unsigned i=0; i<4; ++i) assert(f.offset[i]==f.roll.offset);
 }
 int main(void)
@@ -56,7 +60,7 @@ int main(void)
     /* 首帧检出：方案 A 过载 PN 初始 λ̇_hat=0 → ay_cmd=0，但仍激活俯仰/偏航阻尼 */
     frame(&g,1,25000);
     assert(f.guiding && !f.neutral_requested && f.w10[0]==0);
-#if GUIDE_YAW_MODE_PN_ACCEL
+#if GUIDE_YAW_MODE == 1
     assert(last_type==DART_GUIDE_PN && f.guide_is_pn && f.yaw_ay_mmps2==0);
 #else
     assert(last_type==DART_GUIDE && !f.guide_is_pn && f.w10[1]==0);
@@ -65,26 +69,44 @@ int main(void)
         imu.time_us+=1000;
         f103_flight_step(&f,DART_LED_RECORDING,&imu);
     }
+#if F103_GUIDE_PITCH_ENABLE
     assert(f.offset[0]>f.offset[2]); /* 正常零指令包仍做俯仰阻尼 */
+#else
+    assert(f.offset[0]==f.offset[2]); /* 俯仰关闭时零偏航指令下差模为 0 */
+#endif
 
     /* 第 2 帧检出右向视线运动（0° → +0.5° / 25 ms = +20 °/s）：触发正右向过载指令 */
     g.los_inertial_valid=1;
     g.los_horiz_deg=0.5f;
     g.yaw_deg=5.0f;
     frame(&g,1,25000);
-#if GUIDE_YAW_MODE_PN_ACCEL
+#if GUIDE_YAW_MODE == 1
     assert(last_type==DART_GUIDE_PN && f.guide_is_pn);
     assert(f.yaw_ay_mmps2>0 && f.yaw_ay_mmps2==g.ay_cmd_mmps2);
     int16_t init_ay=f.yaw_ay_mmps2;
     int16_t prev_ay=init_ay;
-    /* 丢目标滑行：≤300 ms 保持导引并平滑衰减，且滚转持续工作 */
+    /* 丢目标滑行：≤150 ms 短丢帧保持不衰减，150..300 ms 平滑衰减，且滚转持续工作 */
     for (unsigned i=0;i<12;++i) {
         frame(&g,0,25000);
-        assert(f.guiding && f.guide_is_pn && f.roll.offset);
+        assert(f.guiding && f.guide_is_pn && (expected_roll_active() ? f.roll.offset != 0 : f.roll.offset == 0));
+        if (i < 6) assert(f.yaw_ay_mmps2 == init_ay);
         assert(f.yaw_ay_mmps2>=0 && f.yaw_ay_mmps2<=prev_ay);
         prev_ay=f.yaw_ay_mmps2;
     }
     assert(prev_ay < init_ay && prev_ay < 2200); /* 300 ms 衰减后已显著低于初值 3500 mm/s² */
+#elif GUIDE_YAW_MODE == 2
+    assert(last_type==DART_GUIDE && !f.guide_is_pn);
+    int16_t init_w=f.w10[1];
+    assert(init_w<0 && init_w==g.w10[1]); /* 右向视线角速率 -> 左转负 w10[1] */
+    int16_t prev_w=init_w;
+    for (unsigned i=0;i<12;++i) {
+        frame(&g,0,25000);
+        assert(f.guiding && !f.guide_is_pn && (expected_roll_active() ? f.roll.offset != 0 : f.roll.offset == 0));
+        if (i < 6) assert(f.w10[1] == init_w);
+        assert(f.w10[1]<=0 && f.w10[1]>=prev_w);
+        prev_w=f.w10[1];
+    }
+    assert(prev_w > init_w); /* >150 ms 后平滑衰减回零 */
 #else
     int16_t last=f.w10[1];
     assert(last<0 && last==g.w10[1]);

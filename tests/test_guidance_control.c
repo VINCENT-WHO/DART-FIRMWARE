@@ -68,25 +68,26 @@ static void test_guidance_kf_and_range(void)
         assert(guide_step(&g) == 0);
     }
 
-    /* 进入导引接管，输入 +10° 偏航阶跃（40 Hz，4 帧 = 100 ms）。 */
+    /* 进入导引接管，输入 +10° 偏航与俯仰阶跃（40 Hz，4 帧 = 100 ms）。 */
     g.since_trigger_us += g.dt_us;
     assert(g.since_trigger_us == GUIDE_START_US);
     g.yaw_deg = 10.0f;
+    g.pitch_deg = GUIDE_CAM_TILT_DEG + 10.0f;
     for (int i = 0; i < 4; ++i) {
         assert(guide_step(&g) == 1 && g.active == 1);
         g.since_trigger_us += 25000u;
     }
     /* 按阶跃目标归一化，避免把滤波响应测试绑定在某个外环增益上。 */
-    float response = g.w_ref_yaw / (-GUIDE_KQ * g.yaw_deg);
+    float response = g.w_ref_pitch / (GUIDE_KQ * (g.pitch_deg - GUIDE_CAM_TILT_DEG));
     assert(response > 0.8f && response < 1.3f);
-    assert(g.w10[1] == lroundf(fmaxf(g.w_ref_yaw, -GUIDE_W_MAX_DPS) * 10.0f));
+    assert(g.w10[0] == lroundf(fmaxf(fminf(g.w_ref_pitch, GUIDE_W_MAX_DPS), -GUIDE_W_MAX_DPS) * 10.0f));
 
     /* 保持窗口结束后释放俯仰和偏航。 */
-    int16_t held_wz = g.w10[1];
+    int16_t held_wp = g.w10[0];
     g.found = 0;
     for (int i = 0; i < 10; ++i) { /* 250 ms */
         assert(guide_step(&g) == 1);
-        assert(g.w10[1] == held_wz);
+        assert(g.w10[0] == held_wp);
         g.since_trigger_us += 25000u;
     }
     for (int i = 0; i < 4; ++i) {  /* 累计 350 ms > 300 ms */
@@ -111,7 +112,12 @@ static void test_guidance_gain_and_limit(void)
         assert(guide_step(&g));
         float rate = fminf(fabsf(angles[i]) * GUIDE_KQ, GUIDE_W_MAX_DPS);
         assert(g.w10[0] == lroundf(copysignf(rate, angles[i]) * 10.0f));
+#if GUIDE_YAW_MODE == 2
+        /* 方案 B 首帧尚未初始化视线角速率，w10[1] 为 0。 */
+        assert(g.w10[1] == 0);
+#else
         assert(g.w10[1] == -g.w10[0]);
+#endif
     }
 }
 
@@ -191,8 +197,8 @@ static void test_roll_mix(void)
     for (int sign=-1; sign<=1; sign+=2) {
         int32_t out[4]={0}, reference[4]={0};
         for (int i=0; i<100; ++i) {
-            f103_guide_alloc_step(400,-300,sign*40,out);
-            f103_guide_alloc_step(400,-300,0,reference);
+            f103_guide_alloc_step(500,-250,sign*40,out);
+            f103_guide_alloc_step(500,-250,0,reference);
         }
         /* 有余量时两轴差模保持不变，滚转仅改变均值。 */
         for (int i=0; i<4; ++i) assert(out[i] == reference[i]+sign*40);
@@ -254,7 +260,7 @@ static void test_pn_attitude_and_observer(void)
     assert(head100 > 2.1f && head100 < 2.5f); /* 100 ms * 20/cos(30°) ≈ 2.31° */
     assert(fabsf(los50 - head50) < 0.05f);    /* 目标在体轴正前方，水平投影与机头一致 */
 
-    /* 2) 变步长 α-β 观测器：等速率 +15 °/s 视线角（含 40 ms 丢帧间隔）收敛、野值拒收与末段冻结 */
+    /* 2) 变步长 KF2 观测器：等速率 +15 °/s 视线角（含 40 ms 丢帧间隔）收敛、短丢帧不衰减、野值拒收与末段冻结 */
     guide_state g;
     guide_reset(&g);
     g.los_inertial_valid = 1;
@@ -263,6 +269,7 @@ static void test_pn_attitude_and_observer(void)
     uint32_t t_us = guide_vision_start_us(1);
     for (int k = 0; k < 25; ++k) {
         int drop = (k == 8 || k == 14); /* 模拟随机单帧丢帧（40 ms 步长） */
+        float ld_prev = g.lam_dot_hat_dps;
         g.found = !drop;
         g.dt_us = 20000u;
         g.since_trigger_us = t_us;
@@ -271,14 +278,21 @@ static void test_pn_attitude_and_observer(void)
         g.yaw_deg = 0.0f; /* 即使相机右偏为 0（绿灯在光心），惯性视线仍以 +15 °/s 右转 */
         int out_valid = guide_step(&g);
         if (t_us >= GUIDE_START_US) assert(out_valid && g.active && !g.release);
+        if (drop) assert(fabsf(g.lam_dot_hat_dps - ld_prev) < 1e-5f); /* 短丢帧保持不衰减 */
         t_us += 20000u;
     }
-    /* 15 °/s 视线率：应稳定收敛且方案 A 输出正右向过载 ay_cmd = 3.5 * 18 * rad(15) ≈ 16.5 -> 限幅 +3.5 m/s² */
-    assert(fabsf(g.lam_dot_hat_dps - 15.0f) < 1.5f);
+    /* 15 °/s 视线率：应稳定收敛，方案 B 下 r_cmd = 4.5*15 = +67.5 °/s（左正 w10[1] = -675），方案 A 下 ay_cmd 限幅 +3.5 m/s² */
+    assert(fabsf(g.lam_dot_hat_dps - 15.0f) < 0.2f);
+#if GUIDE_YAW_MODE == 1
     assert(fabsf(g.ay_cmd_mps2 - GUIDE_PN_AY_MAX_MPS2) < 1e-3f);
     assert(g.ay_cmd_mmps2 == 3500);
+#elif GUIDE_YAW_MODE == 2
+    assert(fabsf(g.w_ref_yaw - (-GUIDE_PN_RATE_N * g.lam_dot_hat_dps)) < 1e-3f);
+    assert(g.w10[1] == lroundf(-GUIDE_PN_RATE_N * g.lam_dot_hat_dps * 10.0f));
+    assert(g.ay_cmd_mmps2 == 0 && !g.use_pn);
+#endif
 
-    /* 单帧 20° 野值应被 6° 残差门限拦截，不破坏 λ̇_hat */
+    /* 单帧 20° 野值应被残差门限拦截，不破坏 λ̇_hat，且下一正常帧仍可精确续接 */
     float ld_before = g.lam_dot_hat_dps;
     g.found = 1;
     g.dt_us = 20000u;
@@ -287,6 +301,34 @@ static void test_pn_attitude_and_observer(void)
     assert(guide_step(&g));
     assert(g.pn_rejected == 1);
     assert(fabsf(g.lam_dot_hat_dps - ld_before) < 1e-4f);
+    t_us += 20000u;
+    g.since_trigger_us = t_us;
+    g.los_horiz_deg = 2.0f + 15.0f * ((float)(t_us - guide_vision_start_us(1)) * 1e-6f);
+    assert(guide_step(&g) && g.pn_rejected == 0);
+    assert(fabsf(g.lam_dot_hat_dps - 15.0f) < 0.3f);
+
+    /* 2b) 加速视线率斜坡跟踪（200 °/s²）：50 Hz 与 25 Hz 丢帧下的滞后均应保持低位（< 45 ms） */
+    for (int step_ms = 20; step_ms <= 40; step_ms += 20) {
+        guide_state gr;
+        guide_reset(&gr);
+        gr.los_inertial_valid = 1;
+        gr.found = 1;
+        gr.pitch_deg = GUIDE_CAM_TILT_DEG;
+        gr.area_px2 = 20.0f;
+        uint32_t ts = guide_vision_start_us(1);
+        float last_t = 0.0f;
+        for (int k = 0; k < (step_ms == 20 ? 35 : 18); ++k) {
+            last_t = (float)(ts - guide_vision_start_us(1)) * 1e-6f;
+            gr.dt_us = (uint32_t)step_ms * 1000u;
+            gr.since_trigger_us = ts;
+            gr.los_horiz_deg = 100.0f * last_t * last_t; /* λ̇ = 200·t, λ̈ = 200 °/s² */
+            guide_step(&gr);
+            ts += (uint32_t)step_ms * 1000u;
+        }
+        float true_rate = 200.0f * last_t;
+        float eff_lag_ms = (true_rate - gr.lam_dot_hat_dps) / 200.0f * 1000.0f;
+        assert(eff_lag_ms > 15.0f && eff_lag_ms < 45.0f);
+    }
 
     /* 近距面积阈值触发末段冻结并锁存（即使后续面积回落或位置跳变也保持 λ̇_hat 不变） */
     g.since_trigger_us = t_us + 20000u;
@@ -301,10 +343,13 @@ static void test_pn_attitude_and_observer(void)
     assert(guide_step(&g));
     assert(g.pn_frozen == 1 && fabsf(g.lam_dot_hat_dps - ld_frozen) < 1e-5f);
 
-    /* 3) F103 方案 A 偏航过载控制律定点精度、符号 [+u, -u, -u, +u] 与零滚转耦合 */
-    /* ay_cmd=+2.0 m/s², ay_filt=+1.0 m/s², r=0 -> u = 28*2 + 22*(2-1) = 56 + 22 = +78 µs */
-    assert(f103_pn_yaw_us(2000, 1000, 0) == 78);
-    assert(f103_pn_yaw_us(-2000, -1000, 0) == -78);
+    /* 3) F103 方案 A 偏航过载控制律定点精度、前馈门控、符号 [+u, -u, -u, +u] 与零滚转耦合 */
+    /* 前馈开启：ay_cmd=+2.0 m/s², ay_filt=+1.0 m/s², r=0 -> u = 14*2 + 22*(2-1) = 28 + 22 = +50 µs */
+    assert(f103_pn_yaw_us(2000, 1000, 0) == 50);
+    assert(f103_pn_yaw_us(-2000, -1000, 0) == -50);
+    /* 前馈关闭（<1.2 s）：u = 22*(2-1) = +22 µs */
+    assert(f103_pn_yaw_us_gated(2000, 1000, 0, 0u) == 22);
+    assert(f103_pn_yaw_us_gated(-2000, -1000, 0, 0u) == -22);
     /* 纯阻尼：ay_cmd=0, ay_filt=0, r=+100 °/s (1000) -> u = -0.921875*100 = -92 µs */
     assert(f103_pn_yaw_us(0, 0, 1000) == -92);
     assert(f103_pn_yaw_us(0, 0, -1000) == 92);
@@ -312,8 +357,8 @@ static void test_pn_attitude_and_observer(void)
     for (int i = 0; i < 40; ++i)
         f103_guide_pn_alloc_step(0, 2000, 1000, 0, 15, pn_out);
     /* 右向过载指令对应 d1=R+Y, d2=R-Y, d3=R-Y, d4=R+Y */
-    assert(pn_out[0] == 15 + 78 && pn_out[1] == 15 - 78 &&
-           pn_out[2] == 15 - 78 && pn_out[3] == 15 + 78);
+    assert(pn_out[0] == 15 + 50 && pn_out[1] == 15 - 50 &&
+           pn_out[2] == 15 - 50 && pn_out[3] == 15 + 50);
     assert(pn_out[0] + pn_out[2] == 30 && pn_out[1] + pn_out[3] == 30);
 }
 
