@@ -27,8 +27,8 @@ class ParamSchemaTests(unittest.TestCase):
         self.assertAlmostEqual(vals["GUIDE_LOS_Q_ACC"], 10.0, places=3)
         self.assertAlmostEqual(vals["GUIDE_LOS_R"], 1.0, places=3)
         self.assertEqual(vals["GUIDE_YAW_MODE"], 2)
-        self.assertAlmostEqual(vals["GUIDE_PN_RATE_N"], 6.75, places=3)
-        self.assertAlmostEqual(vals["GUIDE_PN_RATE_MAX_DPS"], 240.0, places=3)
+        self.assertAlmostEqual(vals["GUIDE_PN_RATE_N"], 9.5, places=3)
+        self.assertAlmostEqual(vals["GUIDE_PN_RATE_MAX_DPS"], 280.0, places=3)
         self.assertEqual(vals["F103_GUIDE_PITCH_ENABLE"], 0)
         self.assertAlmostEqual(vals["GUIDE_PN_N"], 3.5, places=3)
         self.assertAlmostEqual(vals["GUIDE_PN_V0_MPS"], 18.0, places=3)
@@ -39,9 +39,16 @@ class ParamSchemaTests(unittest.TestCase):
         self.assertAlmostEqual(vals["F103_PN_FF_START_US"], 1.2, places=3)
         self.assertAlmostEqual(vals["F103_PN_KA_FB_Q4"], 22.0, places=3)
         self.assertAlmostEqual(vals["F103_PN_KD_R_Q8"], 236 / 256, places=6)
-        self.assertEqual(vals["F103_ROLL_ANGLE_KP_Q8"], 2.25)
-        self.assertEqual(vals["F103_ROLL_KP_Q4"], 0.4375)
+        self.assertEqual(vals["F103_ROLL_ANGLE_KP_Q8"], 4.0)
+        self.assertEqual(vals["F103_ROLL_KP_Q4"], 0.5)
         self.assertAlmostEqual(vals["F103_ROLL_KD_Q8"], 3/256, places=6)
+        self.assertEqual(vals["F103_YAW_DAMP_ENABLE"], 1)
+        self.assertAlmostEqual(vals["F103_YAW_HOLD_ANGLE_KP_Q8"], 12.0, places=4)
+        self.assertAlmostEqual(vals["F103_YAW_DAMP_KD_Q8"], 448/256, places=6)
+        self.assertAlmostEqual(vals["F103_YAW_HOLD_ACC_KD_Q8"], 8/256, places=6)
+        self.assertAlmostEqual(vals["F103_YAW_HOLD_KI_Q4"], 35.0, places=4)
+        self.assertEqual(vals["F103_YAW_HOLD_INT_LIMIT_US"], 80)
+        self.assertEqual(vals["F103_YAW_DAMP_LIMIT_US"], 150)
         self.assertNotIn("F103_ROLL_KI_Q8", vals)
         self.assertNotIn("F103_ROLL_INT_DELAY_MS", vals)
         for servo, neutral in enumerate((1434, 1436, 1512, 1561), 1):
@@ -68,6 +75,12 @@ class ParamSchemaTests(unittest.TestCase):
                 "F103_ROLL_ANGLE_KP_Q8": 2.125,
                 "F103_ROLL_KP_Q4": 0.375,
                 "F103_ROLL_KD_Q8": 2/256,
+                "F103_YAW_HOLD_ANGLE_KP_Q8": 10.0,
+                "F103_YAW_DAMP_KD_Q8": 1.5,
+                "F103_YAW_HOLD_ACC_KD_Q8": 6/256,
+                "F103_YAW_HOLD_KI_Q4": 25.0,
+                "F103_YAW_HOLD_INT_LIMIT_US": 70,
+                "F103_YAW_DAMP_LIMIT_US": 135,
                 "F103_GUIDE_KW_YAW_Q4": 18.0,
             }
             affected, diffs, warnings = ps.write_header_updates(proposed, root=tmp)
@@ -88,6 +101,12 @@ class ParamSchemaTests(unittest.TestCase):
             self.assertIn('#define F103_ROLL_ANGLE_KP_Q8 544', ctrl_h)
             self.assertIn('#define F103_ROLL_KP_Q4 6', ctrl_h)
             self.assertIn('#define F103_ROLL_KD_Q8 2', ctrl_h)
+            self.assertIn('#define F103_YAW_HOLD_ANGLE_KP_Q8  2560', ctrl_h)
+            self.assertIn('#define F103_YAW_DAMP_KD_Q8        384', ctrl_h)
+            self.assertIn('#define F103_YAW_HOLD_ACC_KD_Q8    6', ctrl_h)
+            self.assertIn('#define F103_YAW_HOLD_KI_Q4        400', ctrl_h)
+            self.assertIn('#define F103_YAW_HOLD_INT_LIMIT_US 70', ctrl_h)
+            self.assertIn('#define F103_YAW_DAMP_LIMIT_US     135', ctrl_h)
             self.assertIn('#define GUIDE_LOS_R         2.5e-4f', guide_h)
             # Original inline comments remain intact
             self.assertIn("Kθ，单位 µs/°，Q8", ctrl_h)

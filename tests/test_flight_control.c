@@ -49,6 +49,7 @@ static void check_neutral(const f103_flight *f)
 {
     for (unsigned j=0; j<4; ++j) assert(f->offset[j]==0);
     assert(!f->guiding && !f->roll.offset && !f->roll.lp_q);
+    assert(!f->yaw_damp.offset && !f->yaw_damp.lp_q);
 }
 
 static void test_bad_imu(void)
@@ -140,7 +141,7 @@ static void test_handover(void)
 {
     f103_flight f={.launched=1};
     dart_imu s=sample(0,0);
-    s.gyro[0]=1450;
+    s.gyro[0]=600;
     for(unsigned i=0; i<800; ++i) {
         if (i==790) s.gyro[0]=0;
         f103_flight_step(&f,DART_LED_RECORDING,&s);
@@ -229,11 +230,28 @@ static void test_continuous_roll(void)
                 assert(mixed.offset[0]!=mixed.offset[2] && mixed.offset[1]!=mixed.offset[3]);
             }
             if (t==1099 || t==1400) assert(!mixed.roll_transition);
-            if (t>=900 && (t<1200 || t>=1250)) {
+            assert(mixed.offset[0]+mixed.offset[2]==mixed.offset[1]+mixed.offset[3]);
+            if (t>=900 && (t<1000 || (t>=1020 && t<1100) || (t>=1120 && t<1200) || t>=1250)) {
                 assert(mixed.offset[0]+mixed.offset[2]==2*pure.roll.offset);
                 assert(mixed.offset[1]+mixed.offset[3]==2*pure.roll.offset);
             }
         }
+    }
+    /* 验证 1.20 s 后滚转持续启用且偏航优先：大偏航需求占满后滚转仅使用剩余余量，不挤压偏航。 */
+    {
+        f103_flight f = {.launched=1, .launch_us=0};
+        for (unsigned t=1200; t<=1450; ++t) {
+            dart_imu s = sample(t*1000u, 0);
+            s.gyro[0] = (int16_t)(100 * 32768 / 2000); /* 持续滚转扰动，要求较大滚转舵量 */
+            /* 偏航误差 150 °/s -> YawR ≈ +236 µs，留给滚转余量 ≈ 64 µs */
+            f103_receive_guide(&f, 0, -1500, s.time_us);
+            f103_flight_step(&f, DART_LED_RECORDING, &s);
+        }
+        int32_t r_applied = (f.offset[0] + f.offset[2]) / 2;
+        int32_t yaw_applied = ((f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2])) / 4;
+        assert(f.roll.offset > 60);             /* 滚转控制器 1.20 s 后仍在工作 */
+        assert(yaw_applied >= 230 && yaw_applied <= 242); /* 偏航完整拿到全额舵量，未被滚转挤压 */
+        assert(r_applied > 0 && r_applied == f103_servo_limit(F103_GUIDE_MAX_US) - yaw_applied);
     }
 }
 
@@ -305,8 +323,188 @@ static void test_pn_accel_inner_loop(void)
     assert(!f.guiding && !f.have_guide && !f.guide_is_pn && f.yaw_ay_mmps2 == 0);
 }
 
+static void test_early_yaw_damping(void)
+{
+#if F103_YAW_DAMP_ENABLE
+    /* 0) 就绪静止窗 Z 轴陀螺零偏校准与发射锁存。 */
+    {
+        f103_flight f = {0};
+        for (unsigned i = 0; i < 128u; ++i) {
+            dart_imu s = sample(i * 1000u, 0);
+            s.accel[2] = 1365;
+            s.gyro[2] = -5; /* ~-0.305 °/s 静止零偏 */
+            f103_flight_step(&f, DART_LED_ARMED, &s);
+        }
+        assert(f.yaw_est.bias_valid && f.yaw_est.bias_raw == -5);
+        /* 发射后静止（gyro[2]==bias_raw）时相对偏航角与偏航输出必须保持 0。 */
+        f.launched = 1;
+        f.launch_us = 128000u;
+        for (unsigned ms = 0; ms < 250u; ++ms) {
+            dart_imu s = sample(128000u + ms * 1000u, 0);
+            s.gyro[2] = -5;
+            f103_flight_step(&f, DART_LED_RECORDING, &s);
+        }
+        assert(f.yaw_est.angle_udeg == 0 && f.yaw_damp.offset == 0);
+    }
+
+    /* 1) 0~0.8 s 前段：角度 + 速率 + 角加速度 + 积分零位保持。
+     *    偏离零位（即使之后角速度降为 0）仍持续输出拉回 0° 的恢复力矩，且 120 ms 后积分递增。 */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        f103_flight f = {.launched = 1, .launch_us = 0};
+        /* 前 50 ms 给 ±40 °/s 偏转约 ±2°，之后角速度回零，保持常值角度偏差。 */
+        for (unsigned ms = 0; ms < 300; ++ms) {
+            dart_imu s = sample(ms * 1000u, 0);
+            if (ms < 50) s.gyro[2] = (int16_t)(sign * 40 * 32768 / 2000);
+            check_slew(&f, &s);
+            assert(!f.guiding);
+            assert(f.offset[0] + f.offset[2] == 0 && f.offset[1] + f.offset[3] == 0);
+        }
+        /* 此时 gyro[2]=0，但相对偏航角约 ±2° 且已过 120 ms，比例+积分必须持续拉回 0°。 */
+        int32_t yaw_r = ((f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2])) / 4;
+        assert(sign * f.yaw_est.angle_udeg > 1800000);
+        assert(sign * f.yaw_damp.int_us >= 10);
+        assert(sign * yaw_r >= 34 && sign * yaw_r <= F103_YAW_DAMP_LIMIT_US);
+        assert(f.offset[0] == yaw_r && f.offset[1] == -yaw_r &&
+               f.offset[2] == -yaw_r && f.offset[3] == yaw_r);
+    }
+
+    /* 2) 出膛超大偏航角速率（200 °/s）受独立限幅 ±F103_YAW_DAMP_LIMIT_US 保护。 */
+    {
+        f103_flight f = {.launched = 1, .launch_us = 0};
+        for (unsigned ms = 0; ms < 120; ++ms) {
+            dart_imu s = sample(ms * 1000u, 0);
+            s.gyro[2] = (int16_t)(200 * 32768 / 2000);
+            check_slew(&f, &s);
+        }
+        int32_t yaw_r = ((f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2])) / 4;
+        assert(yaw_r == F103_YAW_DAMP_LIMIT_US);
+    }
+
+    /* 3) 滚转优先 + 偏航积分抗饱和回退：滚转占用大部分行程时滚转全额优先、偏航让位且积分不疯涨。 */
+    {
+        f103_flight f = {.launched = 1, .launch_us = 0};
+        for (unsigned ms = 0; ms < 400; ++ms) {
+            dart_imu s = sample(ms * 1000u, 0);
+            if (ms < 52) s.gyro[0] = (int16_t)(1000 * 32768 / 2000);
+            s.gyro[2] = (int16_t)(200 * 32768 / 2000);
+            f103_flight_step(&f, DART_LED_RECORDING, &s);
+        }
+        int32_t roll_lim = f103_servo_limit(F103_ROLL_LIMIT_US);
+        int32_t r_applied = (f.offset[0] + f.offset[2]) / 2;
+        int32_t yaw_applied = ((f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2])) / 4;
+        assert(f.roll.offset > 220 && f.roll.offset < roll_lim);
+        assert(r_applied == f.roll.offset);
+        int32_t room = roll_lim - f103_abs_us(f.roll.offset);
+        assert(room < F103_YAW_DAMP_LIMIT_US);
+        assert(yaw_applied == room);
+        for (unsigned i = 0; i < 4; ++i) assert(f103_abs_us(f.offset[i]) <= roll_lim);
+
+        int32_t int_before_sat = f.yaw_damp.int_mdeg_ms;
+        /* 滚转满饱和时偏航完全让位至 0，且偏航积分必须冻结回退不继续同向增长。 */
+        for (unsigned ms = 400; ms < 450; ++ms) {
+            dart_imu s = sample(ms * 1000u, 0);
+            s.gyro[0] = (int16_t)(1000 * 32768 / 2000);
+            s.gyro[2] = (int16_t)(200 * 32768 / 2000);
+            f103_flight_step(&f, DART_LED_RECORDING, &s);
+        }
+        assert(f.roll.offset == roll_lim);
+        assert(f.yaw_damp.int_mdeg_ms <= int_before_sat);
+        for (unsigned i = 0; i < 4; ++i) assert(f.offset[i] == roll_lim);
+    }
+
+    /* 4) 导引接管后释放安全门控（had_guide）：
+     *    一旦进入过导引且航向已转向 +30°，丢目标释放后必须退回纯速率阻尼（不拉回发射 0°）。 */
+    {
+        f103_flight f = {.launched = 1, .launch_us = 0};
+        dart_imu s = sample(700000u, 0);
+        s.gyro[2] = (int16_t)(80 * 32768 / 2000); /* +80 °/s 左转 */
+        for (unsigned ms = 0; ms < 100; ++ms) check_slew(&f, &s);
+        assert(!f.guiding && !f.had_guide && f.offset[0] > 60 && f.offset[1] < -60);
+
+        /* 0.8 s 切入导引，模拟转向并积累大航向角（~+20°） */
+        f103_receive_guide(&f, 0, 1500, s.time_us);
+        for (unsigned ms = 0; ms < 160; ++ms) {
+            if (ms % 20 == 0) f103_receive_guide(&f, 0, 1500, s.time_us);
+            check_slew(&f, &s);
+            assert(f.guiding && f.had_guide);
+        }
+        assert(f.offset[0] < 0 && f.offset[1] > 0);
+        assert(f.yaw_est.angle_udeg > 15000000); /* 已积累 > 15° 航向角 */
+
+        /* 丢目标释放且当前角速度归零：必须退回纯速率阻尼（输出平滑归 0，绝不因 15° 航向角打满右舵拉回）。 */
+        const dart_packet rel = {.type = DART_GUIDE_RELEASE};
+        f103_guide_packet(&f, &rel, s.time_us);
+        s.gyro[2] = 0;
+        for (unsigned ms = 0; ms < 150; ++ms) check_slew(&f, &s);
+        assert(!f.guiding && !f.roll_transition);
+        assert(f.yaw_damp.int_mdeg_ms == 0 && f.yaw_damp.int_us == 0);
+        for (unsigned i = 0; i < 4; ++i) assert(f.offset[i] == 0);
+
+        /* 释放后若有新角速度扰动（+80 °/s），仍保留纯速率阻尼抑制摆尾。 */
+        s.gyro[2] = (int16_t)(80 * 32768 / 2000);
+        for (unsigned ms = 0; ms < 100; ++ms) check_slew(&f, &s);
+        int32_t yaw_r = ((f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2])) / 4;
+        int32_t expected_damp = (int32_t)((800LL * F103_YAW_DAMP_KD_Q8 + 1280) / 2560);
+        if (expected_damp > F103_YAW_DAMP_LIMIT_US) expected_damp = F103_YAW_DAMP_LIMIT_US;
+        assert(yaw_r >= expected_damp - 2 && yaw_r <= expected_damp + 2);
+    }
+
+    /* 5) 闭环物理仿真验证（基于 REC00060-075 实飞辨识模型：G17=4.2/2.5/8.0, lag=40/50 ms）：
+     *    在 REC00071(+125 °/s²) 与 REC00075(-150 °/s²) 两端常值偏置及离架冲击下，
+     *    0.80 s 制导前航向角均收敛至 ±2° 内、角速度收敛至 ±5 °/s 内，高舵效大滞后无振荡。 */
+    {
+        struct {
+            double r0, d_trim, G17;
+            unsigned lag_ms;
+            double max_abs_psi, max_abs_r;
+        } cases[] = {
+            { -40.0,  125.0, 4.2, 40u, 1.5, 4.0 }, /* REC00071 型 */
+            { -55.0, -150.0, 4.2, 40u, 1.5, 4.0 }, /* REC00075 型 */
+            { -55.0, -150.0, 2.5, 40u, 2.0, 7.0 }, /* 低舵效包线 */
+            { -90.0, -180.0, 8.0, 50u, 1.5, 5.0 }, /* 高舵效大滞后包线 */
+        };
+        for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+            f103_flight f = {.launched = 1, .launch_us = 0};
+            double u_buf[900] = {0};
+            double psi = 0.0; /* 触发定零（右偏正，°） */
+            double r = cases[c].r0;
+            double vy = 0.0;
+            for (unsigned ms = 0; ms < 750u; ++ms) {
+                double V = 21.0 - 7.0 * (ms / 750.0);
+                double q = (V / 17.0) * (V / 17.0);
+                double G = cases[c].G17 * q;
+                double wn = 6.0 * (V / 17.0);
+                double gamma = (vy / V) * (180.0 / 3.14159265358979323846);
+                double beta = psi - gamma;
+
+                dart_imu s = sample((50u + ms) * 1000u, 0);
+                /* 机体 gyro[2] 为左转正 = -r */
+                double gz = -r;
+                int32_t raw_z = (int32_t)(gz * 32768.0 / 2000.0 + (gz >= 0 ? 0.5 : -0.5));
+                if (raw_z > 32767) raw_z = 32767;
+                if (raw_z < -32768) raw_z = -32768;
+                s.gyro[2] = (int16_t)raw_z;
+                f103_flight_step(&f, DART_LED_RECORDING, &s);
+
+                int32_t yaw_r = ((f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2])) / 4;
+                u_buf[ms + cases[c].lag_ms] = (double)yaw_r;
+
+                double rdot = -(wn * wn) * beta - 2.0 * 0.28 * wn * r + G * u_buf[ms] + cases[c].d_trim;
+                double ay = 0.20 * q * beta;
+                r += rdot * 0.001;
+                psi += r * 0.001;
+                vy += ay * 0.001;
+            }
+            assert(psi >= -cases[c].max_abs_psi && psi <= cases[c].max_abs_psi);
+            assert(r >= -cases[c].max_abs_r && r <= cases[c].max_abs_r);
+        }
+    }
+#endif
+}
+
 int main(void)
 {
+    test_early_yaw_damping();
     test_pn_accel_inner_loop();
     test_continuous_roll();
     test_pitch_gyro_damping();

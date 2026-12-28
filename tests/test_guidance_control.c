@@ -162,6 +162,42 @@ static void test_f103_control_math(void)
     }
     assert(out[0] + out[1] + out[2] + out[3] == 0);
 
+    /* 偏航阻尼低通无死区且正负严格对称，左转产生正右转阻尼、右转产生负右转阻尼。 */
+    f103_yaw_damp_state yd_pos = {0}, yd_neg = {0};
+    for (unsigned t = 0; t < 200u; ++t) {
+        f103_yaw_damp_step(&yd_pos, 3, F103_YAW_DAMP_KD_Q8, F103_YAW_DAMP_LIMIT_US, F103_GUIDE_SIGN_YAW);
+        f103_yaw_damp_step(&yd_neg, -3, F103_YAW_DAMP_KD_Q8, F103_YAW_DAMP_LIMIT_US, F103_GUIDE_SIGN_YAW);
+    }
+    assert(yd_pos.lp == 3 && yd_neg.lp == -3);
+    assert(yd_pos.slow == 3 && yd_neg.slow == -3);
+    assert(yd_pos.offset == -yd_neg.offset);
+    f103_yaw_damp_state yd_big = {0};
+    for (unsigned t = 0; t < 200u; ++t)
+        f103_yaw_damp_step(&yd_big, 1000, 230, 120, 1); /* +100 °/s -> +90 µs */
+    assert(yd_big.lp == 1000 && yd_big.offset == 90);
+    for (unsigned t = 0; t < 200u; ++t)
+        f103_yaw_damp_step(&yd_big, 2000, 230, 120, 1); /* +200 °/s -> 限幅 +120 µs */
+    assert(yd_big.offset == 120);
+
+    /* 偏航姿态闭环（角度 + 速率 + 角加速度 + 积分）标度、对称性与抗饱和检查。 */
+    f103_yaw_damp_state yh_p = {0}, yh_n = {0};
+    assert(f103_yaw_hold_step(&yh_p, 0, 5000, 0, 0, 3072, 0, 0, 0, 150, 1) == 60);  /* +5° * 12 = +60 µs */
+    assert(f103_yaw_hold_step(&yh_n, 0, -5000, 0, 0, 3072, 0, 0, 0, 150, 1) == -60);
+    /* 1° 持续 1000 ms，Ki=35 -> 积分项精确输出 +35 µs；继续积分受 ±80 µs 独立限幅保护。 */
+    f103_yaw_damp_state yh_i = {0};
+    for (unsigned t = 0; t < 1000u; ++t)
+        f103_yaw_hold_step(&yh_i, 0, 1000, 0, 0, 0, 560, 1, 80, 150, 1);
+    assert(yh_i.int_us == 35 && yh_i.offset == 35);
+    for (unsigned t = 0; t < 4000u; ++t)
+        f103_yaw_hold_step(&yh_i, 0, 1000, 0, 0, 0, 560, 1, 80, 150, 1);
+    assert(yh_i.int_us == 80 && yh_i.offset == 80);
+    /* 角加速度项标度：100 °/s² 恒定斜坡，acc_kd_q8=256 -> 约 +100 µs。 */
+    f103_yaw_damp_state yh_a = {0};
+    int32_t u_ya = 0;
+    for (unsigned t = 0; t < 200u; ++t)
+        u_ya = f103_yaw_hold_step(&yh_a, (int32_t)t, 0, 0, 256, 0, 0, 0, 0, 500, 1);
+    assert(u_ya >= 90 && u_ya <= 110);
+
     /* 滚转低通无死区且正负严格对称（此前 +3 在右移截断下永远卡在 0）。 */
     f103_roll_state pos = {0}, neg = {0};
     for (unsigned t = 0; t < 200u; ++t) {
@@ -197,21 +233,26 @@ static void test_roll_mix(void)
     for (int sign=-1; sign<=1; sign+=2) {
         int32_t out[4]={0}, reference[4]={0};
         for (int i=0; i<100; ++i) {
-            f103_guide_alloc_step(500,-250,sign*40,out);
-            f103_guide_alloc_step(500,-250,0,reference);
+            f103_guide_alloc_step(600,-250,sign*40,out);
+            f103_guide_alloc_step(600,-250,0,reference);
         }
         /* 有余量时两轴差模保持不变，滚转仅改变均值。 */
         for (int i=0; i<4; ++i) assert(out[i] == reference[i]+sign*40);
         assert(reference[0] > reference[1] && reference[1] > 0);
         assert(reference[0]==-reference[2] && reference[1]==-reference[3]);
 
-        /* 行程不足时优先保留共模，按同一比例缩小两组差模。 */
+        /* 行程不足时优先保留偏航/导引差模，剩余余量留给滚转共模。 */
+        for (int i=0; i<100; ++i) f103_mix_step(sign*125, 150, -150, 225, 5, out);
+        assert(out[0]==sign*75+150 && out[2]==sign*75-150);
+        assert(out[1]==sign*75-150 && out[3]==sign*75+150);
+        /* 导引超出总限幅时按同一比例缩放到限幅，滚转共模让出至 0。 */
         for (int i=0; i<100; ++i) f103_mix_step(sign*125, 300, -150, 225, 5, out);
-        assert(out[0]==sign*125+100 && out[2]==sign*125-100);
-        assert(out[1]==sign*125-50 && out[3]==sign*125+50);
-        /* 从顶满的差模开始，滚转反向也必须能收敛。 */
-        for (int i=0; i<500; ++i) f103_mix_step(-sign*225, 300, -150, 225, 1, out);
-        for (int i=0; i<4; ++i) assert(out[i]==-sign*225);
+        assert(out[0]==225 && out[2]==-225);
+        assert(out[1]==-112 && out[3]==112);
+        /* 从满额滚转起步，即便滚转仍满额请求，偏航需求也能以 step=1 稳定夺回全部行程。 */
+        for (int i=0; i<4; ++i) out[i] = sign*225;
+        for (int i=0; i<500; ++i) f103_mix_step(sign*225, 225, -225, 225, 1, out);
+        assert(out[0]==225 && out[2]==-225 && out[1]==-225 && out[3]==225);
     }
 
     /* 独立配置的纯滚转上限大于混控上限时，禁止切入瞬间跳变。 */
@@ -225,6 +266,20 @@ static void test_roll_mix(void)
     for (int i=0; i<75; ++i)
         f103_mix_step(i%2 ? 225 : -225, 0, 0, 225, 5, release);
     for (int i=1; i<4; ++i) assert(release[i]==release[0]);
+
+    /* 滚转优先混控器：优先保留滚转共模，差模仅使用剩余行程，且拨动滚转不能锁死过期差模。 */
+    for (int sign=-1; sign<=1; sign+=2) {
+        int32_t rp[4]={0};
+        for (int i=0; i<100; ++i) f103_mix_roll_priority_step(sign*150, 120, -120, 225, 5, rp);
+        assert(rp[0]==sign*150+75 && rp[2]==sign*150-75);
+        assert(rp[1]==sign*150-75 && rp[3]==sign*150+75);
+        for (int i=0; i<100; ++i) f103_mix_roll_priority_step(sign*225, 120, -120, 225, 5, rp);
+        for (int i=0; i<4; ++i) assert(rp[i]==sign*225);
+    }
+    int32_t rp_rel[4]={225,-120,-225,120};
+    for (int i=0; i<100; ++i)
+        f103_mix_roll_priority_step(i%2 ? 225 : -225, 0, 0, 225, 5, rp_rel);
+    for (int i=1; i<4; ++i) assert(rp_rel[i]==rp_rel[0]);
 }
 
 static void test_pn_attitude_and_observer(void)
@@ -383,7 +438,29 @@ static void test_mix_bounds(void)
             }
             assert(out[0]+out[2]==out[1]+out[3]);
             int32_t applied=(out[0]+out[2])/2;
-            assert(f103_abs_us(target-applied)<=f103_abs_us(target-r));
+            int32_t app_a=out[0]-applied, app_b=out[1]-applied;
+            int32_t tx=x, ty=y, pk=f103_pair_peak(x,y);
+            if (pk>limit) { tx=x*limit/pk; ty=y*limit/pk; }
+            assert(f103_abs_us(tx-app_a)<=f103_abs_us(tx-a));
+            assert(f103_abs_us(ty-app_b)<=f103_abs_us(ty-b));
+            int32_t app_pk=f103_pair_peak(app_a,app_b);
+            if (app_pk<=limit-f103_abs_us(r)) {
+                int32_t r_tgt=f103_clamp_us(target, limit-f103_pair_peak(tx,ty));
+                r_tgt=f103_clamp_us(r_tgt, limit-app_pk);
+                assert(f103_abs_us(r_tgt-applied)<=f103_abs_us(r_tgt-r));
+            }
+
+            /* 同步穷举验证滚转优先混控器：满足总限幅、单路斜率、均值对称且滚转朝目标单调逼近。 */
+            int32_t rp[4]={r+a,r+b,r-a,r-b};
+            f103_mix_roll_priority_step(target,x,y,limit,step,rp);
+            for (int i=0; i<4; ++i) {
+                assert(f103_abs_us(rp[i])<=limit);
+                assert(f103_abs_us(rp[i]-prev[i])<=step);
+            }
+            assert(rp[0]+rp[2]==rp[1]+rp[3]);
+            int32_t rp_r=(rp[0]+rp[2])/2;
+            int32_t r_clamped=f103_clamp_us(target, limit);
+            assert(f103_abs_us(r_clamped-rp_r)<=f103_abs_us(r_clamped-r));
         }
     }
 }

@@ -158,6 +158,7 @@ JPEG检查为独立可选项，不包含在默认入口中：`python tests/verif
 | 文件 | 用途 |
 | --- | --- |
 | `tools/decode_log.py` | 把 `IMU.DLG` 导出为 CSV |
+| `tools/plot_flight.py` | [实飞一键出图](docs/实飞出图.md)：`uv run tools/plot_flight.py 75`，或 Mac 双击 `tools/实飞出图.command` 选择 REC 目录 |
 | `tools/validate_capture.py` | 检查一次实际记录的 DLG 和 AVI |
 | `tools/pwm_debug_ui.py` | 调试固件专用四路 PWM 界面，记录通道对应关系和中立点 |
 | `tools/servo_calibrate.ps1` | 舵偏角标定的 PWM 输出工具 |

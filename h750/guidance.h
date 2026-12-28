@@ -25,8 +25,8 @@
 #define GUIDE_YAW_MODE           2
 
 /* 方案 B 偏航 PN-Rate 参数（直接角速率指令，去 ay_R 过载反馈环） */
-#define GUIDE_PN_RATE_N          6.75f     /* 视线角速率 -> 偏航角速率比例系数 N_rate（REC00056 的 4.5 × 1.5） */
-#define GUIDE_PN_RATE_MAX_DPS    240.0f    /* 偏航角速率指令限幅 r_max（°/s，由 200 上调） */
+#define GUIDE_PN_RATE_N          9.5f      /* 视线角速率 -> 偏航角速率比例系数 N_rate（由 REC00064 的 12.0 回调至 9.5，缓解 1.35s 过早饱和与强滚转耦合） */
+#define GUIDE_PN_RATE_MAX_DPS    280.0f    /* 偏航角速率指令限幅 r_max（°/s，由 260 上调至 280） */
 
 /* 方案 A 偏航 PN 参数（保留兼容 GUIDE_YAW_MODE=1，共用敏捷档 KF2 参数） */
 #define GUIDE_PN_N               3.5f      /* 有效过载导航比 N' */
