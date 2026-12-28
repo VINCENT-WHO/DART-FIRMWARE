@@ -21,6 +21,7 @@
 #include "jpeg_enc.h"
 #include "jpeg_hw.h"
 #include "record_profile.h"
+#include "flight_spool.h"
 #include "usb_tf.h"
 #include "fs_test.h"
 #include "ff.h"
@@ -47,9 +48,9 @@ static dart_parser parser;
 typedef struct { uint32_t rx_us; dart_imu imu; } imu_entry;
 static imu_entry imu_queue[1024] __attribute__((section(".camera_d2"), aligned(32)));
 static imu_entry pre_trigger[DART_AUTO_PRE_SAMPLES] __attribute__((section(".camera_d2"), aligned(32)));
-/* JPEG输出59392字节，与相机缓冲和单张绿色掩膜共用AXI。
- * 硬件编码的条带重排缓冲放DTCM，不增加AXI或D2的占用。 */
-static uint8_t jpeg_out[DART_JPEG_OUT_MAX] __attribute__((section(".camera_buffer"), aligned(32)));
+/* 320x240 Q75 实测单帧约 1.7~3.1 KB，20 KB 缓冲仍有 >6 倍余量，腾出 38 KB AXI 供飞行期 RAM 视频缓冲。 */
+#define FLIGHT_JPEG_BUF_BYTES 20480u
+static uint8_t jpeg_out[FLIGHT_JPEG_BUF_BYTES] __attribute__((section(".camera_buffer"), aligned(32)));
 static volatile unsigned imu_head, imu_tail;
 /* 辅助日志独立排队，不占 IMU 队列或命令回复队列。 */
 typedef struct { uint32_t rx_us; dart_roll_log log; } roll_entry;
@@ -86,7 +87,23 @@ static char directory[16], video_path[40], log_path[40], csv_path[40], info_path
 #define DART_JPEG_QUALITY 75
 static uint32_t offsets[MAX_FRAMES], sizes[MAX_FRAMES];
 static uint8_t log_buffer[8192], convert_buffer[512];
-static unsigned log_used;
+/* 自动飞行前 1.90 s 零写卡 RAM 缓冲：
+ *   - IMU.DLG：D2RAM 76 KB + AXIRAM 44 KB = 120 KB（实测峰值 112.7 KB，全量零丢包）
+ *   - VIDEO.AVI：AXIRAM 52 KB + DTCM 28 KB = 80 KB（从 t=0 出膛起即录 ~38 帧，含 25 fps 绿框跟踪画面，1.90 s 后刷入 AVI）
+ *   - DETECT.CSV：D2RAM 5 KB（实测峰值 3.4 KB） */
+typedef struct {
+    uint32_t time_us;
+    uint32_t size;
+    uint32_t cam_frames;
+} flight_vid_hdr;
+static uint8_t flight_log_d2[77824] __attribute__((section(".camera_d2"), aligned(32)));
+static uint8_t flight_log_axi[45056] __attribute__((section(".camera_buffer"), aligned(32)));
+static uint8_t flight_vid_axi[53248] __attribute__((section(".camera_buffer"), aligned(32)));
+static uint8_t flight_vid_dtcm[28672];
+static uint8_t flight_det_buf[5120] __attribute__((section(".camera_d2"), aligned(32)));
+static dart_spool log_spool, video_spool, det_spool;
+static unsigned log_spool_draining, quiet_sd_flushes, quiet_det_drops;
+static unsigned quiet_vid_pre_cnt, quiet_vid_vis_cnt, quiet_vid_saved, quiet_vid_drops;
 static uint32_t sync_sent, sync_ready_time, sync_f1_time;
 static volatile unsigned sync_ready;
 static unsigned sync_pending;
@@ -230,11 +247,36 @@ static FRESULT write_exact(FIL *file, const void *data, UINT count)
     if (elapsed > max_write_ms) max_write_ms = elapsed;
     return result == FR_OK && written != count ? FR_DISK_ERR : result;
 }
+static int flight_quiet_now(uint32_t now_us)
+{
+    return guide_sd_quiet_active(automatic, auto_fired, state == RECORDING, now_us, start_us);
+}
+static int flush_log_chunk(uint32_t max_bytes)
+{
+    const uint8_t *ptr = NULL;
+    uint32_t n = dart_spool_peek(&log_spool, &ptr, max_bytes);
+    if (!n) return 0;
+    if (write_exact(&logfile, ptr, (UINT)n) != FR_OK) { failed = 1; return -1; }
+    dart_spool_consume(&log_spool, n);
+    return 0;
+}
 static int flush_log(void)
 {
-    if (!log_used) return 0;
-    if (write_exact(&logfile, log_buffer, log_used) != FR_OK) { failed = 1; return -1; }
-    log_used = 0; return 0;
+    while (dart_spool_used(&log_spool) > 0u) {
+        if (flush_log_chunk(8192u)) return -1;
+    }
+    return 0;
+}
+static int flush_det_spool(void)
+{
+    while (dart_spool_used(&det_spool) > 0u) {
+        const uint8_t *ptr = NULL;
+        uint32_t n = dart_spool_peek(&det_spool, &ptr, 4096u);
+        if (!n) break;
+        if (write_exact(&detfile, ptr, (UINT)n) != FR_OK) { failed = 1; return -1; }
+        dart_spool_consume(&det_spool, n);
+    }
+    return 0;
 }
 static int log_packet(uint8_t kind, uint32_t time, const void *data, unsigned n)
 {
@@ -242,8 +284,12 @@ static int log_packet(uint8_t kind, uint32_t time, const void *data, unsigned n)
     if (n + 4 > sizeof(payload)) return -1;
     dart_put32(payload, time); if (n) memcpy(payload + 4, data, n);
     unsigned count = (unsigned)dart_encode(kind, log_seq++, payload, n + 4, wire);
-    if (log_used + count > sizeof(log_buffer) && flush_log()) return -1;
-    memcpy(log_buffer + log_used, wire, count); log_used += count; return 0;
+    if (dart_spool_free(&log_spool) < count) {
+        if (flight_quiet_now(board_micros())) quiet_sd_flushes++;
+        if (flush_log_chunk(8192u)) return -1;
+    }
+    if (!dart_spool_push(&log_spool, wire, count)) { failed = 1; return -1; }
+    return 0;
 }
 static void log_event(const char *text) { if (log_open) log_packet(19, board_micros(), text, (unsigned)strlen(text)); }
 static void save_imu(const imu_entry *entry)
@@ -266,7 +312,7 @@ static void begin_recording(const imu_entry *entry)
     guide_reset(&guide); last_guide_us = start_us; guide_time_primed = 0;
     guide_att_start(&guide_att, &entry->imu, entry->rx_us);
     trigger_f1_us = entry->imu.time_us; state = RECORDING;
-    if (automatic) auto_fired = 1;
+    if (automatic) { auto_fired = 1; log_spool_draining = 1; }
     start_camera_frames = camera_frames; start_camera_drops = camera_drops; start_camera_invalid = camera_invalid;
     char text[76];
     snprintf(text, sizeof(text), "TRIGGER f1_us=%lu h7_us=%lu auto=%u norm_mg=%lu",
@@ -304,7 +350,7 @@ static void drain_imu(void)
             saved_roll++;
     }
 }
-static void save_frame(const uint8_t *bytes, uint32_t n, uint32_t time)
+static void save_frame_ex(const uint8_t *bytes, uint32_t n, uint32_t time, uint32_t cam_cnt)
 {
     if ((int32_t)(time - start_us) < 0 || (int32_t)(time - end_us) >= 0) return;
     if (saved_frames >= MAX_FRAMES) { failed = 1; return; }
@@ -314,8 +360,31 @@ static void save_frame(const uint8_t *bytes, uint32_t n, uint32_t time)
     if (n & 1) { uint8_t zero = 0; if (write_exact(&video, &zero, 1) != FR_OK) { failed = 1; return; } }
     if (!saved_frames) first_frame = time;
     last_frame = time; if (n > biggest) biggest = n;
-    uint8_t info[12]; dart_put32(info, saved_frames); dart_put32(info + 4, n); dart_put32(info + 8, camera_frames);
+    uint8_t info[12]; dart_put32(info, saved_frames); dart_put32(info + 4, n); dart_put32(info + 8, cam_cnt);
     log_packet(17, time, info, 12); saved_frames++; movi_bytes += 8 + n + (n & 1);
+}
+static void save_frame(const uint8_t *bytes, uint32_t n, uint32_t time)
+{
+    save_frame_ex(bytes, n, time, camera_frames);
+}
+static int flush_video_spool_one(void)
+{
+    if (!video_open || dart_spool_used(&video_spool) < sizeof(flight_vid_hdr)) return 0;
+    flight_vid_hdr hdr;
+    if (!dart_spool_pop(&video_spool, &hdr, (uint32_t)sizeof(hdr))) return 0;
+    if (hdr.size > sizeof(jpeg_out) || !dart_spool_pop(&video_spool, jpeg_out, hdr.size)) {
+        dart_spool_reset(&video_spool);
+        return -1;
+    }
+    save_frame_ex(jpeg_out, hdr.size, hdr.time_us, hdr.cam_frames);
+    return failed ? -1 : 0;
+}
+static int flush_video_spool_all(void)
+{
+    while (video_open && dart_spool_used(&video_spool) >= sizeof(flight_vid_hdr) && !failed) {
+        if (flush_video_spool_one()) return -1;
+    }
+    return 0;
 }
 /* 相机倒装：整帧旋转 180°（原地、O(1) 临时变量），使后续检测坐标、
  * 标注和存盘的视频都处于"正置"方向。
@@ -367,14 +436,15 @@ static int guide_tick(const dart_detection *det, uint32_t frame_us, dart_guide_l
     float q_cap[4];
     uint32_t align_us = frame_us - GUIDE_CAM_EXP_LEAD_US;
     int att_ok = guide_att_lookup(&guide_att, align_us, q_cap);
-    float head_deg = 0.0f, los_deg = 0.0f;
+    float head_deg = 0.0f, los_deg = 0.0f, el_deg = 0.0f;
     if (att_ok) {
-        guide_att_project_los_deg(&guide_att, q_cap, yaw, pitch, GUIDE_CAM_TILT_DEG,
-                                  &head_deg, &los_deg);
+        guide_att_project_los_3d_deg(&guide_att, q_cap, yaw, pitch, GUIDE_CAM_TILT_DEG,
+                                     &head_deg, &los_deg, &el_deg);
     }
     guide.los_inertial_valid = att_ok;
     guide.head_right_deg = head_deg;
     guide.los_horiz_deg = los_deg;
+    guide.los_el_deg = el_deg;
 
     if (guide_step(&guide)) guide_send(&guide, wire_send);
 
@@ -415,13 +485,24 @@ static int guide_tick(const dart_detection *det, uint32_t frame_us, dart_guide_l
 static void process_frame(const uint8_t *bytes, uint32_t time)
 {
     if ((int32_t)(time - start_us) < 0 || (int32_t)(time - end_us) >= 0) return;
-    if (saved_frames >= MAX_FRAMES) { failed = 1; return; }
-    if (DART_VIDEO_ROTATE_180) frame_rotate180((uint8_t *)bytes);
+    int quiet = flight_quiet_now(time);
+    if (!quiet && saved_frames >= MAX_FRAMES) { failed = 1; return; }
+    uint32_t capture_us = time - start_us;
+    int vision_active = capture_us >= guide_vision_start_us(automatic);
+    /* 静默期视频抽帧策略（t=0 出膛即录，全程存 80 KB RAM，零 SD 阻塞）：
+     *   - 0~0.70 s（视觉前）：每 3 帧存 1 帧（~16.7 fps，约 12 帧），出膛第一帧即入镜；
+     *   - 0.70~1.90 s（制导期）：先 50 Hz 检测+下发导引，仅当本帧检测 < 9 ms（ROI 锁定约 0.8 ms）
+     *     且为偶数帧（~25 fps，约 27 帧）时画绿框并硬件编码进 RAM，总耗时 ~7.3 ms << 20 ms 绝不丢 50 Hz。 */
+    int quiet_want_pre_vid = (quiet && !vision_active && ((quiet_vid_pre_cnt++ % 3u) == 0u) &&
+                              dart_spool_free(&video_spool) >= 4096u);
+    if (!quiet || vision_active || quiet_want_pre_vid) {
+        if (DART_VIDEO_ROTATE_180) frame_rotate180((uint8_t *)bytes);
+    }
     uint32_t t0 = board_micros(), t2, t3, t4;
     record_profile_row timing = {0};
     green_filter_row filter_row={0};
-    filter_row.time_us=time-start_us;filter_row.avi_index=UINT32_MAX;filter_row.estimate.nis=-1;
-    timing.capture_us = time - start_us;
+    filter_row.time_us=capture_us;filter_row.avi_index=UINT32_MAX;filter_row.estimate.nis=-1;
+    timing.capture_us = capture_us;
     timing.queue_us = t0 - time;
     timing.avi_index = UINT32_MAX;
     timing.result = PROFILE_PROCESS_ERROR;
@@ -430,9 +511,9 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
     dart_guide_log guide_log = {0};
     int have_guide_log = 0;
     int result;
-    if (timing.capture_us < guide_vision_start_us(automatic)) {
-        /* 早帧即使排队到门限之后才处理，也只录像。保留每帧明细，不改 ROI、
-         * 最近命中、导引时基或任何视觉滤波状态，首个有效时段的帧自然从全图开始。 */
+    if (!vision_active) {
+        /* 早帧即使排队到门限之后才处理，也只录像（静默期仅记时序不碰 SD/JPEG）。
+         * 不改 ROI、最近命中、导引时基或任何视觉滤波状态，首个有效时段的帧自然从全图开始。 */
         det.source = DET_SKIPPED;
         timing.detection.search_mode = DET_SEARCH_SKIPPED;
         filter_row.estimate.status = GF_SKIPPED;
@@ -454,12 +535,88 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
         uint32_t tf = board_micros();
         timing.filter_us = filter_row.elapsed_us = tf - t1;
         if (det.found) det_hits++;
-        green_annotate((uint8_t *)bytes, &det, (int)saved_frames,
-                       (int32_t)((timing.capture_us / 1000u) * 256u));
+        int quiet_want_vis_vid = (quiet && timing.stage_us[0] < 9000u &&
+                                  ((quiet_vid_vis_cnt++ % 2u) == 0u) &&
+                                  dart_spool_free(&video_spool) >= 4096u);
+        if (!quiet || quiet_want_vis_vid) {
+            green_annotate((uint8_t *)bytes, &det,
+                           (int)(quiet ? quiet_vid_saved : saved_frames),
+                           (int32_t)((timing.capture_us / 1000u) * 256u));
+        }
         t2 = board_micros();
         timing.stage_us[1] = t2 - tf;
+        if (quiet_want_vis_vid) quiet_want_pre_vid = 1;
     }
-    uint32_t jpeg_size = DART_JPEG_OUT_MAX;
+    if (quiet) {
+        /* 飞行静默写卡窗（0~1.90 s）：零 SD 写盘，选中帧硬件编码入 80 KB RAM 缓冲，1.90 s 后顺序写入 VIDEO.AVI。 */
+        if (quiet_want_pre_vid) {
+            uint32_t jpeg_size = sizeof(jpeg_out);
+            result = jpeg_encode_yuv422(bytes, DART_JPEG_QUALITY, jpeg_out, &jpeg_size);
+            t3 = board_micros();
+            timing.stage_us[2] = t3 - t2;
+            if (!result && jpeg_size > 0u) {
+                flight_vid_hdr hdr = { .time_us = time, .size = jpeg_size, .cam_frames = camera_frames };
+                if (dart_spool_free(&video_spool) >= (uint32_t)sizeof(hdr) + jpeg_size) {
+                    dart_spool_push(&video_spool, &hdr, (uint32_t)sizeof(hdr));
+                    dart_spool_push(&video_spool, jpeg_out, jpeg_size);
+                    quiet_vid_saved++;
+                } else {
+                    quiet_vid_drops++;
+                }
+            } else if (result) {
+                enc_fails++;
+            }
+        } else {
+            t3 = t2;
+        }
+        if (have_guide_log && log_open &&
+            !log_packet(DART_LOG_GUIDE, time, &guide_log, sizeof(guide_log))) {
+            saved_guide_logs++;
+        }
+        if (det_open && vision_active) {
+            char line[128], ys[16] = "", ps[16] = "";
+            int32_t cx = det.found ? det.center_x_q16 : 0, cy = det.found ? det.center_y_q16 : 0;
+            if (det.found) {
+                float yaw = 0.0f, pitch = 0.0f;
+                dart_los_deg((float)cx / 65536.0f, (float)cy / 65536.0f, &yaw, &pitch);
+                int yaw10 = (int)(yaw >= 0.0f ? yaw * 10.0f + 0.5f : yaw * 10.0f - 0.5f);
+                int pitch10 = (int)(pitch >= 0.0f ? pitch * 10.0f + 0.5f : pitch * 10.0f - 0.5f);
+                snprintf(ys, sizeof(ys), "%s%d.%d", yaw10 < 0 ? "-" : "",
+                         (yaw10 < 0 ? -yaw10 : yaw10) / 10, (yaw10 < 0 ? -yaw10 : yaw10) % 10);
+                snprintf(ps, sizeof(ps), "%s%d.%d", pitch10 < 0 ? "-" : "",
+                         (pitch10 < 0 ? -pitch10 : pitch10) / 10, (pitch10 < 0 ? -pitch10 : pitch10) % 10);
+            }
+            unsigned area = (unsigned)det.area_q8 >> 8;
+            int n = snprintf(line, sizeof(line), "%u,%ld,%u,%ld.%02lu,%ld.%02lu,%d,%s,%s,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+                             frame_index, (long)(time - start_us), det.found ? 1u : 0u,
+                             (long)(cx >> 16), (unsigned long)(((uint32_t)cx & 0xFFFFu) * 100u >> 16),
+                             (long)(cy >> 16), (unsigned long)(((uint32_t)cy & 0xFFFFu) * 100u >> 16),
+                             det.found ? det.radius : 0, ys, ps,
+                             (unsigned)det.source, (unsigned)det.jump_blocked,
+                             (unsigned)det.peak_r, (unsigned)det.peak_g, (unsigned)det.peak_b,
+                             (unsigned)det.green_area_px, area - det.green_area_px, area);
+            if (n > 0 && (unsigned)n < sizeof(line)) {
+                if (!dart_spool_push(&det_spool, line, (uint32_t)n)) quiet_det_drops++;
+            }
+        }
+        t4 = board_micros();
+        timing.stage_us[3] = t4 - t3;
+        timing.result = failed ? PROFILE_WRITE_ERROR : PROFILE_OK;
+        goto profile_complete;
+    }
+    /* 静默期视频尚在后台排空写入 AVI 时，暂缓落地后实时视频帧写入，保证 VIDEO.AVI 严格时间递增。 */
+    if (dart_spool_used(&video_spool) > 0u) {
+        t3 = t2;
+        if (have_guide_log && log_open &&
+            !log_packet(DART_LOG_GUIDE, time, &guide_log, sizeof(guide_log))) {
+            saved_guide_logs++;
+        }
+        t4 = board_micros();
+        timing.stage_us[3] = t4 - t3;
+        timing.result = failed ? PROFILE_WRITE_ERROR : PROFILE_OK;
+        goto profile_complete;
+    }
+    uint32_t jpeg_size = sizeof(jpeg_out);
     result = jpeg_encode_yuv422(bytes, DART_JPEG_QUALITY, jpeg_out, &jpeg_size);
     t3 = board_micros();
     timing.stage_us[2] = t3 - t2;
@@ -470,6 +627,7 @@ static void process_frame(const uint8_t *bytes, uint32_t time)
         saved_guide_logs++;
     }
     if (det_open) {
+        if (dart_spool_used(&det_spool) > 0u) flush_det_spool();
         char line[128], ys[16] = "", ps[16] = "";
         int32_t cx = det.found ? det.center_x_q16 : 0, cy = det.found ? det.center_y_q16 : 0;
         if (det.found) {
@@ -632,7 +790,7 @@ static int export_profile(void)
 static void write_profile_info(FIL *info)
 {
     if (!camera_mode) return;
-    char text[1600];
+    char text[1920];
     uint32_t count = frame_profile.attempts;
     uint32_t divisor = count ? count : 1;
     int n = snprintf(text, sizeof(text),
@@ -691,6 +849,7 @@ static void write_profile_info(FIL *info)
         "漏检高亮列：上次命中中心±16像素内Y>=245的点数，空白为未测。SNR：对比度>=%u且>=%u倍标准差（下限%u）；长宽比阈值=%u。Kq=%u.%02u /s。\r\n"
         "偏航导引：%s；N_rate=%u.%02u；r_max=%u dps；N'=%u.%02u；V0=%u.%u m/s；ay_max=%u.%02u m/s^2；KF2 Q=%u；R=%u.%03u；冻结=%lu ms/面积>=%u px；曝光提前=%lu ms；导引日志=%u条。\r\n"
         "视觉启动：帧完成相对触发>=%lu us；此前仅录像，DETECT路径=3、TIMING搜索模式=3、FILTER状态=9。\r\n"
+        "飞行静默写卡：%lu ms（0~%lu ms 零写卡优先50Hz导引，出膛即RAM缓冲录像）；DLG峰值=%lu/%lu B（期中刷盘=%u）；VIDEO缓冲=%u帧 %lu/%lu B（跳过=%u）；DETECT峰值=%lu/%lu B（丢行=%u）。\r\n"
         "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，左右各至少扩%u像素、上下各至少扩%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
         (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
@@ -708,6 +867,11 @@ static void write_profile_info(FIL *info)
         (unsigned long)(GUIDE_PN_FREEZE_US / 1000u), (unsigned)(GUIDE_PN_FREEZE_AREA_PX2 + 0.5f),
         (unsigned long)(GUIDE_CAM_EXP_LEAD_US / 1000u), saved_guide_logs,
         (unsigned long)guide_vision_start_us(automatic),
+        (unsigned long)(automatic ? GUIDE_SD_QUIET_US / 1000u : 0u),
+        (unsigned long)(automatic ? GUIDE_SD_QUIET_US / 1000u : 0u),
+        (unsigned long)dart_spool_peak(&log_spool), (unsigned long)log_spool.total_cap, quiet_sd_flushes,
+        quiet_vid_saved, (unsigned long)dart_spool_peak(&video_spool), (unsigned long)video_spool.total_cap, quiet_vid_drops,
+        (unsigned long)dart_spool_peak(&det_spool), (unsigned long)det_spool.total_cap, quiet_det_drops,
         (unsigned)DART_DET_ROI_MIN_PADDING_X, (unsigned)DART_DET_ROI_MIN_PADDING_Y);
     if (n < 0 || (unsigned)n >= sizeof(text) || write_exact(info,text,(UINT)n) != FR_OK) failed = 1;
     uint32_t skipped = filter_log.status_count[GF_SKIPPED];
@@ -786,6 +950,7 @@ static void close_session(void)
     if (camera_running) { camera_stop(); camera_running = 0; }
     stop_stream(); drain_imu();
     if (camera_mode) {
+        if (!failed && !fs_disk_is_offline()) flush_video_spool_all();
         const uint8_t *bytes; uint32_t n, time; int slot;
         while ((slot = camera_take(&bytes, &n, &time)) >= 0) {
             if (!failed) process_frame(bytes, time); camera_release((unsigned)slot);
@@ -841,7 +1006,7 @@ static void close_session(void)
     if (det_open) {
         if (!fs_disk_is_offline()) {
             keepalive();
-            if (f_truncate(&detfile) != FR_OK) failed = 1;
+            if (flush_det_spool() || f_truncate(&detfile) != FR_OK) failed = 1;
             keepalive();
             if (fs_disk_is_offline() || f_close(&detfile) != FR_OK) failed = 1;
         } else failed = 1;
@@ -926,7 +1091,12 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
     const char *step = "SD"; int code = 0;
     if (state == RECORDING || state == SAVING || usb_tf_connected() || !board_sd_ready()) { reply("ERR BUSY/USB/SD"); return; }
     automatic = auto_mode; camera_mode = use_camera; failed = 0;
-    saved_frames = saved_imu = imu_gaps = movi_bytes = biggest = log_used = log_seq = max_write_ms = csv_rows = 0;
+    saved_frames = saved_imu = imu_gaps = movi_bytes = biggest = log_seq = max_write_ms = csv_rows = 0;
+    dart_spool_init(&log_spool, flight_log_d2, sizeof(flight_log_d2), flight_log_axi, sizeof(flight_log_axi));
+    dart_spool_init(&video_spool, flight_vid_axi, sizeof(flight_vid_axi), flight_vid_dtcm, sizeof(flight_vid_dtcm));
+    dart_spool_init(&det_spool, flight_det_buf, sizeof(flight_det_buf), NULL, 0u);
+    log_spool_draining = quiet_sd_flushes = quiet_det_drops = 0;
+    quiet_vid_pre_cnt = quiet_vid_vis_cnt = quiet_vid_saved = quiet_vid_drops = 0;
     det_evals = det_hits = enc_fails = 0;
     t_detect_us = t_annotate_us = t_encode_us = t_write_us = t_frame_us = 0;
     record_profile_reset(&frame_profile); profile_export_us = profile_export_failed = 0;
@@ -1079,6 +1249,9 @@ int main(void)
     g_boot_stage = 4; uint32_t boot_tick = HAL_GetTick();
     reply("BOOT Dart AutoRecord H750 " DART_RECORDING_VERSION " clock=%d storage=%d", clock, storage);
     if (clock || storage) state = ERROR_STATE;
+    dart_spool_init(&log_spool, flight_log_d2, sizeof(flight_log_d2), flight_log_axi, sizeof(flight_log_axi));
+    dart_spool_init(&video_spool, flight_vid_axi, sizeof(flight_vid_axi), flight_vid_dtcm, sizeof(flight_vid_dtcm));
+    dart_spool_init(&det_spool, flight_det_buf, sizeof(flight_det_buf), NULL, 0u);
     for (;;) {
         process_replies();
         if (HAL_GetTick() - last_led_sent >= 500) send_led();
@@ -1090,6 +1263,21 @@ int main(void)
         if (state == WAIT_BOOT && !auto_disabled && HAL_GetTick() - boot_tick >= 2500) prepare_session(0, 1, 1);
         if (state == PREPARING || state == ARMED || state == RECORDING) {
             drain_imu();
+            if (state == RECORDING && !failed && !flight_quiet_now(board_micros())) {
+                /* 静默窗结束后按块刷盘（DLG 8 KB -> DETECT -> VIDEO 逐帧），每步写完立刻排空串口 IMU。 */
+                if (dart_spool_used(&log_spool) >= 8192u ||
+                    (log_spool_draining && dart_spool_used(&log_spool) > 0u)) {
+                    flush_log_chunk(8192u);
+                    if (!dart_spool_used(&log_spool)) log_spool_draining = 0;
+                    drain_imu();
+                } else if (det_open && dart_spool_used(&det_spool) > 0u) {
+                    flush_det_spool();
+                    drain_imu();
+                } else if (video_open && dart_spool_used(&video_spool) > 0u) {
+                    flush_video_spool_one();
+                    drain_imu();
+                }
+            }
             const uint8_t *bytes; uint32_t n, time; int slot = camera_mode ? camera_take(&bytes, &n, &time) : -1;
             if (slot >= 0) {
                 last_good_frame = board_micros();

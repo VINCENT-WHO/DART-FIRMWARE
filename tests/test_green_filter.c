@@ -116,7 +116,8 @@ static void test_log(void)
     assert(log->stored==GREEN_FILTER_LOG_CAPACITY && log->dropped==13);
     assert(log->attempts==GREEN_FILTER_LOG_CAPACITY+13 && log->status_count[GF_PREDICT]==log->attempts);
     assert(log->sum_us==(uint64_t)log->attempts*UINT32_MAX && log->max_us==UINT32_MAX);
-    assert(log->rows[599].time_us==599 && log->rows[599].avi_index==UINT32_MAX);
+    assert(log->rows[GREEN_FILTER_LOG_CAPACITY-1].time_us==GREEN_FILTER_LOG_CAPACITY-1 &&
+           log->rows[GREEN_FILTER_LOG_CAPACITY-1].avi_index==UINT32_MAX);
     assert(guard.before==0x12345678 && guard.after==0xabcdef01);
     green_filter_log_reset(log);
     assert(!log->stored && !log->attempts && !log->sum_us && !log->max_us && !log->dropped);

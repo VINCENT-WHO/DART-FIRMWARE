@@ -38,8 +38,8 @@ void green_filter_reset(green_filter *filter);
 void green_filter_step(green_filter *filter, uint32_t time_us, int observed,
                        float x, float y, float area, green_filter_result *result);
 
-/* 每条120字节，600条放AXI，占72000字节，停止采集后格式化导出。 */
-#define GREEN_FILTER_LOG_CAPACITY 600u
+/* 每条120字节，120条放AXI（覆盖0.7~3.1 s完整飞行与撞靶诊断），占14400字节，腾出空间供飞行期RAM视频缓冲。 */
+#define GREEN_FILTER_LOG_CAPACITY 120u
 #define GREEN_FILTER_CSV_LINE_CAPACITY 1152u
 typedef struct {
     uint32_t time_us, avi_index, elapsed_us;

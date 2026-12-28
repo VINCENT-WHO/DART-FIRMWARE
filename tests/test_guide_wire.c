@@ -69,11 +69,8 @@ int main(void)
         imu.time_us+=1000;
         f103_flight_step(&f,DART_LED_RECORDING,&imu);
     }
-#if F103_GUIDE_PITCH_ENABLE
-    assert(f.offset[0]>f.offset[2]); /* 正常零指令包仍做俯仰阻尼 */
-#else
-    assert(f.offset[0]==f.offset[2]); /* 俯仰关闭时零偏航指令下差模为 0 */
-#endif
+    /* 0.85 s < 1.30 s（F103_GUIDE_PITCH_START_US），俯仰严格静默不输出差模。 */
+    assert(f.offset[0]==f.offset[2]);
 
     /* 第 2 帧检出右向视线运动（0° → +0.5° / 25 ms = +20 °/s）：触发正右向过载指令 */
     g.los_inertial_valid=1;

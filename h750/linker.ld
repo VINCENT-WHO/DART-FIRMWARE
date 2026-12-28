@@ -2,7 +2,8 @@ ENTRY(Reset_Handler)
 MEMORY { FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 128K
          RAM (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
          AXIRAM (xrw) : ORIGIN = 0x24000000, LENGTH = 512K
-         D2RAM (xrw) : ORIGIN = 0x30000000, LENGTH = 288K }
+         D2RAM (xrw) : ORIGIN = 0x30000000, LENGTH = 288K
+         D3RAM (xrw) : ORIGIN = 0x38000000, LENGTH = 64K }
 _estack = ORIGIN(RAM) + LENGTH(RAM) - 32;
 SECTIONS {
  .isr_vector : { . = ALIGN(4); KEEP(*(.isr_vector)) } > FLASH
@@ -18,5 +19,6 @@ SECTIONS {
  .heap_stack (NOLOAD) : { . = ALIGN(8); . += 0x400; . += 0x2000; } > RAM
  .camera_buffer (NOLOAD) : { . = ALIGN(32); *(.camera_buffer*) . = ALIGN(32); } > AXIRAM
  .camera_d2 (NOLOAD) : { . = ALIGN(32); *(.camera_d2*) . = ALIGN(32); } > D2RAM
+ .camera_d3 (NOLOAD) : { . = ALIGN(32); *(.camera_d3*) . = ALIGN(32); } > D3RAM
  /DISCARD/ : { *(.note.GNU-stack) }
 }

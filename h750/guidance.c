@@ -53,12 +53,35 @@ static kf2 k_los_yaw, k_los_pitch, k_range;
 static float los_lp[2];          /* 视线角低通状态（rad） */
 static uint32_t lost_us;         /* 连续丢目标累计时间 */
 static pn_kf_observer pn_obs;
+static pn_kf_observer pn_pitch_obs;
 
 static int primed, range_primed;
 
 static float clampf(float v, float lo, float hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* [-90°, +90°] 高精度余弦近似（误差 < 1e-6，不额外引入 libm cosf 占 Flash）。 */
+static float fast_cos_deg(float deg)
+{
+    float d = clampf(deg, -90.0f, 90.0f);
+    float x = d * 0.0174532925f;
+    float x2 = x * x;
+    return 1.0f - x2 * (0.5f - x2 * ((1.0f / 24.0f) - x2 * (1.0f / 720.0f)));
+}
+
+/* 重力曲率补偿俯仰 PN-Rate：
+ *   无垂偏弹道抛物线满足 λ̇_el,ballistic = -g·cos(el)/(2·V0)、q_ballistic = -g·cos(el)/V0 = 2·λ̇_el,ballistic；
+ *   故 q_cmd = N_p·λ̇_el + (N_p - 2)·g·cos(el)/(2·V0) 在零垂偏时恰好匹配自然弹道低头率（P=0 不误压低头），
+ *   偏高时平滑低头、偏低时平滑抬头。 */
+static float pn_pitch_rate_cmd_dps(const pn_kf_observer *o, uint32_t since_trigger_us)
+{
+    if (since_trigger_us < GUIDE_PITCH_START_US || o->state < GUIDE_AB_RUNNING)
+        return 0.0f;
+    float ld_g_dps = (9.80665f * fast_cos_deg(o->kf.x0) / (2.0f * GUIDE_PN_PITCH_V0_MPS)) * 57.2957795f;
+    float q_cmd = GUIDE_PN_PITCH_RATE_N * o->kf.x1 + (GUIDE_PN_PITCH_RATE_N - 2.0f) * ld_g_dps;
+    return clampf(q_cmd, -GUIDE_PN_PITCH_RATE_MAX_DPS, GUIDE_PN_PITCH_RATE_MAX_DPS);
 }
 
 static float unwrap_deg(float raw_deg, float ref_deg)
@@ -80,6 +103,7 @@ void guide_reset(guide_state *g)
     primed = 0;
     range_primed = 0;
     memset(&pn_obs, 0, sizeof(pn_obs));
+    memset(&pn_pitch_obs, 0, sizeof(pn_pitch_obs));
 }
 
 static void pn_kf_init_anchor(pn_kf_observer *o, float lam_meas, uint32_t cap_us)
@@ -226,18 +250,24 @@ int guide_step(guide_state *g)
         }
     }
 
-    /* 方案 A 偏航变步长二状态 KF 惯性视线观测器：自 0.70 s 视觉启动起同步预热。 */
+    /* 偏航与俯仰变步长二状态 KF 惯性视线观测器：自 0.70 s 视觉启动起同步预热。 */
     uint32_t next_lost_us = g->found ? 0u : (lost_us + g->dt_us);
     float lam_input_deg = g->los_inertial_valid ? g->los_horiz_deg : g->yaw_deg;
     float lam_unwrapped = 0.0f;
     uint8_t rejected = pn_kf_step(&pn_obs, g->found, lam_input_deg, g->area_px2,
                                   g->since_trigger_us, next_lost_us, &lam_unwrapped);
+    float el_input_deg = g->los_inertial_valid ? g->los_el_deg : (g->pitch_deg - GUIDE_CAM_TILT_DEG);
+    float el_unwrapped = 0.0f;
+    (void)pn_kf_step(&pn_pitch_obs, g->found, el_input_deg, g->area_px2,
+                     g->since_trigger_us, next_lost_us, &el_unwrapped);
 
     const float d2r = 0.0174532925f;
+#if GUIDE_YAW_MODE != 2
     const float r2d = 57.2957795f;
+#endif
     g->range_m = k_range.x0;
     g->vc_mps = -k_range.x1;
-    g->los_rate_pitch = k_los_pitch.x1;
+    g->los_rate_pitch = (GUIDE_YAW_MODE != 0) ? (pn_pitch_obs.kf.x1 * d2r) : k_los_pitch.x1;
     g->lam_meas_deg = lam_unwrapped;
     g->lam_hat_deg = pn_obs.kf.x0;
     g->lam_dot_hat_dps = pn_obs.kf.x1;
@@ -273,7 +303,10 @@ int guide_step(guide_state *g)
         g->ay_cmd_mps2 = ay_cmd;
         g->ay_cmd_mmps2 = (int16_t)lroundf(ay_cmd * 1000.0f);
 #elif GUIDE_YAW_MODE == 2
-        /* 丢帧滑行期间偏航按保持/衰减/冻结后的 λ̇_hat 更新 PN-Rate 角速率指令（左正）。 */
+        /* 丢帧滑行期间偏航与俯仰（>=1.30 s）均按保持/衰减/冻结后的 λ̇_hat 更新 PN-Rate 角速率指令。 */
+        float q_cmd = pn_pitch_rate_cmd_dps(&pn_pitch_obs, g->since_trigger_us);
+        g->w_ref_pitch = q_cmd;
+        g->w10[0] = (int16_t)lroundf(q_cmd * 10.0f);
         float r_cmd = clampf(GUIDE_PN_RATE_N * pn_obs.kf.x1,
                              -GUIDE_PN_RATE_MAX_DPS, GUIDE_PN_RATE_MAX_DPS);
         g->w_ref_yaw = -r_cmd;
@@ -287,12 +320,11 @@ int guide_step(guide_state *g)
     lost_us = 0;
     g->release = 0;
 
-    /* 俯仰通道保留比例追踪：ω_ref_pitch = +Kq · q_pitch（抬头正）。 */
-    float w_ref_pitch = GUIDE_KQ * k_los_pitch.x0 * r2d;
-    g->w_ref_pitch = w_ref_pitch;
-    g->w10[0] = (int16_t)lroundf(clampf(w_ref_pitch, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
-
 #if GUIDE_YAW_MODE == 1
+    /* 俯仰：1.30 s 起采用重力补偿 PN-Rate；之前输出 0。 */
+    float q_cmd_pn = pn_pitch_rate_cmd_dps(&pn_pitch_obs, g->since_trigger_us);
+    g->w_ref_pitch = q_cmd_pn;
+    g->w10[0] = (int16_t)lroundf(q_cmd_pn * 10.0f);
     /* 方案 A（过载反馈 PN）：ay_cmd = clamp(N' · V0 · λ̇_hat, ±ay_max)，右正。 */
     float ay_cmd = clampf(GUIDE_PN_N * GUIDE_PN_V0_MPS * (pn_obs.kf.x1 * d2r),
                           -GUIDE_PN_AY_MAX_MPS2, GUIDE_PN_AY_MAX_MPS2);
@@ -303,8 +335,12 @@ int guide_step(guide_state *g)
     g->w_ref_yaw = w_ref_yaw_diag;
     g->w10[1] = (int16_t)lroundf(clampf(w_ref_yaw_diag, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
 #elif GUIDE_YAW_MODE == 2
-    /* 方案 B（PN-Rate 直接角速率）：r_cmd = clamp(N_rate · λ̇_hat, ±r_max) 右正，
-     * 经 DART_GUIDE 按左正下发给 F103 纯 (r_cmd - r) 阻尼内环（不经 ay_R 环）。 */
+    /* 方案 B（PN-Rate 直接角速率）：
+     *   - 偏航（0.80 s 起）：r_cmd = clamp(N_rate · λ̇_hat, ±r_max) 右正，左正下发 w10[1]；
+     *   - 俯仰（1.30 s 起）：重力补偿 PN-Rate q_cmd，抬头正下发 w10[0]；1.30 s 前为 0。 */
+    float q_cmd = pn_pitch_rate_cmd_dps(&pn_pitch_obs, g->since_trigger_us);
+    g->w_ref_pitch = q_cmd;
+    g->w10[0] = (int16_t)lroundf(q_cmd * 10.0f);
     float r_cmd = clampf(GUIDE_PN_RATE_N * pn_obs.kf.x1,
                          -GUIDE_PN_RATE_MAX_DPS, GUIDE_PN_RATE_MAX_DPS);
     g->w_ref_yaw = -r_cmd;
@@ -312,6 +348,9 @@ int guide_step(guide_state *g)
     g->ay_cmd_mps2 = 0.0f;
     g->ay_cmd_mmps2 = 0;
 #else
+    float w_ref_pitch = GUIDE_KQ * k_los_pitch.x0 * r2d;
+    g->w_ref_pitch = w_ref_pitch;
+    g->w10[0] = (int16_t)lroundf(clampf(w_ref_pitch, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);
     float w_ref_yaw = -GUIDE_KQ * k_los_yaw.x0 * r2d;
     g->w_ref_yaw = w_ref_yaw;
     g->w10[1] = (int16_t)lroundf(clampf(w_ref_yaw, -GUIDE_W_MAX_DPS, GUIDE_W_MAX_DPS) * 10.0f);

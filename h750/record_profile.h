@@ -6,8 +6,8 @@
 #include "green_detector.h"
 
 /* 被动耗时及候选诊断记录：不调度任务，也不在采集期间写卡/打印。
- * 600项覆盖10秒、约50fps的采样；超过上限仍统计总量，明确报告丢弃行数。 */
-#define RECORD_PROFILE_CAPACITY 600u
+ * 320项覆盖完整飞行及撞靶后录像明细，腾出DTCM供飞行期RAM视频缓冲与栈余量；超过上限仍统计总量。 */
+#define RECORD_PROFILE_CAPACITY 320u
 #define RECORD_PROFILE_STAGES 4u
 enum { PROFILE_OK, PROFILE_PROCESS_ERROR, PROFILE_ENCODE_ERROR, PROFILE_WRITE_ERROR,
        PROFILE_RESULT_COUNT };

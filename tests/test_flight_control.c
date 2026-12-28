@@ -172,9 +172,18 @@ static void test_handover(void)
 }
 static void test_pitch_gyro_damping(void)
 {
-    /* 右手系 gyro[1] 低头为正；指令 w10[0] 抬头为正，内环必须做负反馈阻尼。 */
-    f103_flight f = {.launched = 1};
-    dart_imu s = sample(900000, 0);
+    /* 1) 发射后 < 1.30 s（0.90 s）：俯仰门控未投入，即便有 100 °/s 低头也不输出俯仰差模。 */
+    f103_flight f_early = {.launched = 1, .launch_us = 0};
+    dart_imu s_early = sample(900000u, 0);
+    s_early.gyro[1] = 1638; /* ~+100 °/s 低头 */
+    f103_receive_guide(&f_early, 0, 0, s_early.time_us);
+    f103_flight_step(&f_early, DART_LED_RECORDING, &s_early);
+    assert(f_early.guiding);
+    for (unsigned i = 0; i < 4; ++i) assert(f_early.offset[i] == 0);
+
+    /* 2) 发射后 >= 1.30 s（1.35 s）：右手系 gyro[1] 低头为正，指令 w10[0] 抬头为正，内环负反馈阻尼。 */
+    f103_flight f = {.launched = 1, .launch_us = 0};
+    dart_imu s = sample(1350000u, 0);
     s.gyro[1] = 1638; /* ~+100 °/s（机头向下低头） */
     f103_receive_guide(&f, 0, 0, s.time_us);
     f103_flight_step(&f, DART_LED_RECORDING, &s);
@@ -183,12 +192,11 @@ static void test_pitch_gyro_damping(void)
     /* 低头时应输出抬头偏置 [+, +, -, -] 抑制低头。 */
     assert(f.offset[0] > 0 && f.offset[1] > 0 && f.offset[2] < 0 && f.offset[3] < 0);
 #else
-    /* 俯仰暂关时，零偏航指令下俯仰不输出任何差模（跟踪与阻尼均屏蔽）。 */
     for (unsigned i = 0; i < 4; ++i) assert(f.offset[i] == 0);
 #endif
 
     /* 已以 100 °/s 低头且指令也要求 -100 °/s 低头时，误差接近零，不应继续放大输出。 */
-    f103_flight f2 = {.launched = 1};
+    f103_flight f2 = {.launched = 1, .launch_us = 0};
     f103_receive_guide(&f2, -1000, 0, s.time_us);
     f103_flight_step(&f2, DART_LED_RECORDING, &s);
     assert(f2.guiding);
@@ -252,6 +260,49 @@ static void test_continuous_roll(void)
         assert(f.roll.offset > 60);             /* 滚转控制器 1.20 s 后仍在工作 */
         assert(yaw_applied >= 230 && yaw_applied <= 242); /* 偏航完整拿到全额舵量，未被滚转挤压 */
         assert(r_applied > 0 && r_applied == f103_servo_limit(F103_GUIDE_MAX_US) - yaw_applied);
+    }
+    /* 验证 1.30 s 后俯仰+偏航组合超限分配：保持 P:Y 比例不变等比缩放到恰好满限幅（375 µs = 25°），
+     * 超限时滚转余量为 0；未超限时保留全部 P+Y，剩余余量分配给滚转。 */
+    {
+        f103_flight f = {.launched=1, .launch_us=0};
+        for (unsigned t=1300; t<=1550; ++t) {
+            dart_imu s = sample(t*1000u, 0);
+            s.gyro[0] = (int16_t)(100 * 32768 / 2000);
+            /* 1.30 s 后同时给大俯仰（+150 °/s -> P_raw ≈ +198 µs）与大偏航（-200 °/s -> Y_raw ≈ +315 µs），
+             * 合计 513 µs > 375 µs，必须按 P:Y 比例等比缩放到恰好 375 µs（P'≈145, Y'≈230），滚转让至 0。 */
+            f103_receive_guide(&f, 1500, -2000, s.time_us);
+            f103_flight_step(&f, DART_LED_RECORDING, &s);
+        }
+        int32_t lim = f103_servo_limit(F103_GUIDE_MAX_US);
+        int32_t r_applied = (f.offset[0] + f.offset[2]) / 2;
+        int32_t p_x4 = (f.offset[0] + f.offset[1]) - (f.offset[2] + f.offset[3]);
+        int32_t y_x4 = (f.offset[0] + f.offset[3]) - (f.offset[1] + f.offset[2]);
+        int32_t p_applied = p_x4 / 4;
+        int32_t y_applied = y_x4 / 4;
+        assert(lim == 375);
+        assert(r_applied == 0);
+        assert(p_x4 + y_x4 == 4 * lim);
+        /* 保持 P:Y 原始比例 198:315 ≈ 0.629（允许定点取整 ±2 µs） */
+        assert(p_applied >= 143 && p_applied <= 147);
+        assert(y_applied >= 228 && y_applied <= 232);
+        assert(f.offset[0] == lim && f.offset[2] == -lim);
+
+        /* 未超限时：P_raw≈+79 µs (60 °/s) + Y_raw≈+126 µs (80 °/s) = 205 µs < 375 µs，剩余 170 µs 全分给滚转。 */
+        f103_flight f2 = {.launched=1, .launch_us=0};
+        for (unsigned t=1300; t<=1550; ++t) {
+            dart_imu s = sample(t*1000u, 0);
+            s.gyro[0] = (int16_t)(100 * 32768 / 2000);
+            f103_receive_guide(&f2, 600, -800, s.time_us);
+            f103_flight_step(&f2, DART_LED_RECORDING, &s);
+        }
+        int32_t r2 = (f2.offset[0] + f2.offset[2]) / 2;
+        int32_t p2_x4 = (f2.offset[0] + f2.offset[1]) - (f2.offset[2] + f2.offset[3]);
+        int32_t y2_x4 = (f2.offset[0] + f2.offset[3]) - (f2.offset[1] + f2.offset[2]);
+        int32_t p2 = p2_x4 / 4;
+        int32_t y2 = y2_x4 / 4;
+        assert(p2 >= 77 && p2 <= 81 && y2 >= 124 && y2 <= 128);
+        assert(r2 > 0 && p2_x4 + y2_x4 + 4 * r2 == 4 * lim);
+        assert(f2.offset[0] == lim);
     }
 }
 

@@ -285,11 +285,12 @@ static inline int guide_att_lookup(const guide_attitude *a, uint32_t target_us, 
 }
 
 /* 将相机视线角 (yaw_cam 右正, pitch_cam 上正) 按安装下倾角 cam_tilt_deg 与三轴姿态 q
- * 投影到水平面，输出右正水平机头航向与水平惯性视线方位（度，范围 [-180, +180]）。 */
-static inline void guide_att_project_los_deg(const guide_attitude *a, const float q[4],
-                                             float yaw_cam_deg, float pitch_cam_deg,
-                                             float cam_tilt_deg,
-                                             float *head_right_deg, float *los_right_deg)
+ * 投影到世界系，输出右正水平机头航向、水平惯性视线方位与世界系惯性高低视线角（上正，度）。 */
+static inline void guide_att_project_los_3d_deg(const guide_attitude *a, const float q[4],
+                                                float yaw_cam_deg, float pitch_cam_deg,
+                                                float cam_tilt_deg,
+                                                float *head_right_deg, float *los_right_deg,
+                                                float *los_el_up_deg)
 {
     const float d2r = 0.0174532925f;
     const float r2d = 57.2957795f;
@@ -300,6 +301,9 @@ static inline void guide_att_project_los_deg(const guide_attitude *a, const floa
     float r10 = 2.0f * (x*y + w*z);
     float r11 = 1.0f - 2.0f * (x*x + z*z);
     float r12 = 2.0f * (y*z - w*x);
+    float r20 = 2.0f * (x*z - w*y);
+    float r21 = 2.0f * (y*z + w*x);
+    float r22 = 1.0f - 2.0f * (x*x + y*y);
 
     float head_rad = guide_att_atan2(-r10, r00) - a->yaw0_rad;
     if (head_rad > GUIDE_ATT_PI) head_rad -= GUIDE_ATT_TWO_PI;
@@ -321,10 +325,24 @@ static inline void guide_att_project_los_deg(const guide_attitude *a, const floa
 
     float vw_x = r00 * vb_x + r01 * vb_y + r02 * vb_z;
     float vw_y = r10 * vb_x + r11 * vb_y + r12 * vb_z;
+    float vw_z = r20 * vb_x + r21 * vb_y + r22 * vb_z;
     float los_rad = guide_att_atan2(-vw_y, vw_x) - a->yaw0_rad;
     if (los_rad > GUIDE_ATT_PI) los_rad -= GUIDE_ATT_TWO_PI;
     else if (los_rad < -GUIDE_ATT_PI) los_rad += GUIDE_ATT_TWO_PI;
     if (los_right_deg) *los_right_deg = los_rad * r2d;
+    if (los_el_up_deg) {
+        float vw_h = sqrtf(vw_x * vw_x + vw_y * vw_y);
+        *los_el_up_deg = guide_att_atan2(vw_z, vw_h) * r2d;
+    }
+}
+
+static inline void guide_att_project_los_deg(const guide_attitude *a, const float q[4],
+                                             float yaw_cam_deg, float pitch_cam_deg,
+                                             float cam_tilt_deg,
+                                             float *head_right_deg, float *los_right_deg)
+{
+    guide_att_project_los_3d_deg(a, q, yaw_cam_deg, pitch_cam_deg, cam_tilt_deg,
+                                 head_right_deg, los_right_deg, NULL);
 }
 
 #endif

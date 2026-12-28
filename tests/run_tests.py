@@ -93,6 +93,7 @@ with (out/'roll_decoded/roll.csv').open(encoding='utf-8-sig',newline='') as stre
     assert float(roll[0]['angle_kp'])==4.0 and float(roll[0]['rate_kp'])==0.5
     assert float(roll[0]['rate_kd'])==3/256 and int(roll[0]['bias_raw'])==-8
 run_module_test('test_guide_wire', 'h750/guidance.c', 'common/protocol.c', 'common/auto_record.c')
+run_module_test('test_flight_spool')
 run_module_test('camera_slot_sim')
 run_module_test('test_guidance_kf')
 run_module_test('test_snr_synthetic', 'h750/green_detector.c')

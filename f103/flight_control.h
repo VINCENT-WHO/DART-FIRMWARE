@@ -337,7 +337,8 @@ static inline void f103_flight_step(f103_flight *f, unsigned led, dart_imu *s)
          * w10[0] 以抬头为正，取 -gyro[1] 作为抬头角速度反馈，保证俯仰内环为负反馈。 */
         int32_t ep = 0;
 #if F103_GUIDE_PITCH_ENABLE
-        ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
+        if ((uint32_t)(s->time_us - f->launch_us) >= F103_GUIDE_PITCH_START_US)
+            ep = (f->w10[0] - (-f103_gyro_raw_to_dps10(s->gyro[1]))) * F103_GUIDE_SIGN_PITCH;
 #endif
         f->roll_transition = 1;
         if (f->guide_is_pn) {

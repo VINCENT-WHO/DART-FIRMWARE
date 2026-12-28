@@ -17,16 +17,21 @@
  *   - 只在触发后 GUIDE_START_US 之后才输出，之前返回 0（保持滚转环）。
  */
 
-#define GUIDE_START_US      800000u    /* 触发后 0.8 s 接管（滚转收敛更充分） */
+#define GUIDE_START_US      800000u    /* 触发后 0.8 s 接管偏航（滚转收敛更充分） */
+#define GUIDE_PITCH_START_US 1300000u  /* 触发后 1.3 s 接管俯仰 PN-Rate（0.70 s 起同步预热 KF2，之前俯仰零输出） */
 #define GUIDE_VISION_LEAD_US 100000u   /* 自动录像：识别与视觉滤波提前 0.1 s 启动（0.70 s 预热） */
+#define GUIDE_SD_QUIET_US   1900000u   /* 自动飞行前 1.90 s 静默写卡（全程 RAM 缓冲、跳 JPEG/AVI），零阻塞保障 50 Hz 导引 */
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */
 
 /* 偏航导引模式：0=原比例追踪（DART_GUIDE）；1=方案 A 过载 PN（DART_GUIDE_PN）；2=方案 B 视线角速率 PN-Rate（DART_GUIDE） */
 #define GUIDE_YAW_MODE           2
 
-/* 方案 B 偏航 PN-Rate 参数（直接角速率指令，去 ay_R 过载反馈环） */
-#define GUIDE_PN_RATE_N          9.5f      /* 视线角速率 -> 偏航角速率比例系数 N_rate（由 REC00064 的 12.0 回调至 9.5，缓解 1.35s 过早饱和与强滚转耦合） */
-#define GUIDE_PN_RATE_MAX_DPS    280.0f    /* 偏航角速率指令限幅 r_max（°/s，由 260 上调至 280） */
+/* 方案 B 偏航 & 俯仰 PN-Rate 参数（直接角速率指令，去 ay_R 过载反馈环） */
+#define GUIDE_PN_RATE_N          12.0f     /* 偏航视线角速率 -> 偏航角速率比例系数 N_rate */
+#define GUIDE_PN_RATE_MAX_DPS    280.0f    /* 偏航角速率指令限幅 r_max（°/s） */
+#define GUIDE_PN_PITCH_RATE_N    10.0f     /* 俯仰视线角速率 -> 俯仰角速率比例系数 N_rate_pitch（重力曲率补偿 APN） */
+#define GUIDE_PN_PITCH_RATE_MAX_DPS 240.0f /* 俯仰角速率指令限幅 q_max（°/s） */
+#define GUIDE_PN_PITCH_V0_MPS    13.5f     /* 末段空速基准（m/s，REC00089 实测 13.43 m/s），用于重力曲率补偿 λ̇_g = g·cos(el)/(2·V0) */
 
 /* 方案 A 偏航 PN 参数（保留兼容 GUIDE_YAW_MODE=1，共用敏捷档 KF2 参数） */
 #define GUIDE_PN_N               3.5f      /* 有效过载导航比 N' */
@@ -88,6 +93,7 @@ typedef struct {
     int     los_inertial_valid;
     float   head_right_deg;     /* 曝光对齐时刻水平机头航向（右正，°） */
     float   los_horiz_deg;      /* 时间对齐水平惯性视线方位 λ_meas（右正，°） */
+    float   los_el_deg;         /* 时间对齐世界系惯性高低视线角 λ_el（上正，°） */
 
     /* 输出 */
     int     active;             /* 有消息要发，包括释放导引 */
@@ -121,6 +127,14 @@ static inline uint32_t guide_vision_start_us(unsigned automatic)
 static inline int guide_session_enabled(unsigned automatic, unsigned auto_fired, unsigned recording)
 {
     return automatic && auto_fired && recording;
+}
+
+/* 自动飞行制导静默窗（0 ~ GUIDE_SD_QUIET_US）：禁止同步 SD 写盘与 JPEG 编码，优先保障 50 Hz 导引零阻塞。 */
+static inline int guide_sd_quiet_active(unsigned automatic, unsigned auto_fired, unsigned recording,
+                                        uint32_t now_us, uint32_t start_us)
+{
+    return guide_session_enabled(automatic, auto_fired, recording) &&
+           (uint32_t)(now_us - start_us) < GUIDE_SD_QUIET_US;
 }
 
 void guide_reset(guide_state *g);

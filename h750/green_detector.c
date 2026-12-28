@@ -9,9 +9,11 @@
 #if defined(__arm__)
 #define DART_DET_AXI __attribute__((section(".camera_buffer"), aligned(32)))
 #define DART_DET_D2 __attribute__((section(".camera_d2"), aligned(32)))
+#define DART_DET_D3 __attribute__((section(".camera_d3"), aligned(32)))
 #else
 #define DART_DET_AXI
 #define DART_DET_D2
+#define DART_DET_D3
 #endif
 #define W DART_DET_WIDTH
 #define H DART_DET_HEIGHT
@@ -23,7 +25,7 @@
 enum { RAW_GREEN = 1, COMPONENT = 2, OUTSIDE = 4 };
 static uint8_t green_mask[DART_DET_PIXELS] DART_DET_AXI;
 static uint8_t med_rows_a[3][W] DART_DET_D2;
-static int32_t flood_stack[16384] DART_DET_D2;
+static int32_t flood_stack[16384] DART_DET_D3;
 /* 栈满时存储已发现但未展开的像素，保证大区域完整消费，不切碎成假目标。 */
 static uint8_t deferred[(DART_DET_PIXELS + 7) / 8] DART_DET_D2;
 typedef struct { int x0, y0, x1, y1; } detection_region; /* 右/下界不包含 */

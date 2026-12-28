@@ -77,17 +77,29 @@ static void test_guidance_kf_and_range(void)
         assert(guide_step(&g) == 1 && g.active == 1);
         g.since_trigger_us += 25000u;
     }
-    /* 按阶跃目标归一化，避免把滤波响应测试绑定在某个外环增益上。 */
+#if GUIDE_YAW_MODE == 0
+    /* 追踪模式按阶跃目标归一化，避免把滤波响应测试绑定在某个外环增益上。 */
     float response = g.w_ref_pitch / (GUIDE_KQ * (g.pitch_deg - GUIDE_CAM_TILT_DEG));
     assert(response > 0.8f && response < 1.3f);
     assert(g.w10[0] == lroundf(fmaxf(fminf(g.w_ref_pitch, GUIDE_W_MAX_DPS), -GUIDE_W_MAX_DPS) * 10.0f));
+#else
+    /* PN 模式 1.30 s 前俯仰保持静默；10° 突变经 3 帧残差拒收后在第 3 帧重锚至 10°。 */
+    assert(g.w_ref_pitch == 0.0f && g.w10[0] == 0);
+    assert(fabsf(g.lam_hat_deg - 10.0f) < 0.5f);
+#endif
 
     /* 保持窗口结束后释放俯仰和偏航。 */
     int16_t held_wp = g.w10[0];
     g.found = 0;
     for (int i = 0; i < 10; ++i) { /* 250 ms */
         assert(guide_step(&g) == 1);
+        assert(!g.release);
+#if GUIDE_YAW_MODE == 0
         assert(g.w10[0] == held_wp);
+#else
+        (void)held_wp;
+        assert(g.w10[0] == 0);
+#endif
         g.since_trigger_us += 25000u;
     }
     for (int i = 0; i < 4; ++i) {  /* 累计 350 ms > 300 ms */
@@ -110,13 +122,18 @@ static void test_guidance_gain_and_limit(void)
         g.pitch_deg = GUIDE_CAM_TILT_DEG + angles[i];
         g.yaw_deg = angles[i];
         assert(guide_step(&g));
+#if GUIDE_YAW_MODE == 0
         float rate = fminf(fabsf(angles[i]) * GUIDE_KQ, GUIDE_W_MAX_DPS);
         assert(g.w10[0] == lroundf(copysignf(rate, angles[i]) * 10.0f));
-#if GUIDE_YAW_MODE == 2
-        /* 方案 B 首帧尚未初始化视线角速率，w10[1] 为 0。 */
+        assert(g.w10[1] == -g.w10[0]);
+#elif GUIDE_YAW_MODE == 2
+        /* 方案 B：首帧尚未初始化视线角速率且未到 1.30 s，两轴指令均为 0。 */
+        assert(g.w10[0] == 0);
         assert(g.w10[1] == 0);
 #else
-        assert(g.w10[1] == -g.w10[0]);
+        /* 方案 A：俯仰 1.30 s 前静默，偏航首帧速率为 0。 */
+        assert(g.w10[0] == 0);
+        assert(g.ay_cmd_mmps2 == 0);
 #endif
     }
 }
@@ -397,6 +414,70 @@ static void test_pn_attitude_and_observer(void)
     g.los_horiz_deg = g.lam_hat_deg + 5.0f;
     assert(guide_step(&g));
     assert(g.pn_frozen == 1 && fabsf(g.lam_dot_hat_dps - ld_frozen) < 1e-5f);
+
+    /* 3) 3D 高低惯性视线投影 + 1.30 s 重力补偿俯仰 PN-Rate 验证 */
+    {
+        float h_deg = 0.0f, az_deg = 0.0f, el_deg = 0.0f;
+        float q_id[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+        guide_attitude a0;
+        guide_att_reset(&a0);
+        /* 水平零姿、相机下倾 10°、相机内 pitch=+10° 时，世界高低视线角应恰好 0°。 */
+        guide_att_project_los_3d_deg(&a0, q_id, 0.0f, 10.0f, 10.0f, &h_deg, &az_deg, &el_deg);
+        assert(fabsf(el_deg) < 0.05f && fabsf(az_deg) < 0.05f);
+        /* 相机内 pitch=0°（沿光轴）且下倾 10° 时，世界高低视线角应为 -10°。 */
+        guide_att_project_los_3d_deg(&a0, q_id, 0.0f, 0.0f, 10.0f, &h_deg, &az_deg, &el_deg);
+        assert(fabsf(el_deg - (-10.0f)) < 0.05f);
+
+        /* 俯仰重力补偿 PN-Rate：
+         *   - 1.30 s 前始终 w_ref_pitch == 0（即使 KF2 已同步预热）；
+         *   - 1.30 s 后，当 λ̇_el == -g·cos(-30°)/(2·13.5) ≈ -18.0 °/s（无垂偏弹道抛物线）且 el=-30° 时，
+         *     q_cmd 应恰好等于自然弹道低头率 -36.0 °/s（不额外抢舵）；
+         *   - 偏高（λ̇_el = -28 °/s）输出更强低头（<-120 °/s），偏低（λ̇_el = -5 °/s）输出抬头（>+80 °/s）。 */
+        const float ld_ballistic = -(9.80665f * cosf(-30.0f * 0.0174532925f) / (2.0f * GUIDE_PN_PITCH_V0_MPS)) * 57.2957795f;
+        guide_state gp;
+        guide_reset(&gp);
+        gp.los_inertial_valid = 1;
+        gp.found = 1;
+        gp.area_px2 = 20.0f;
+        uint32_t tp = guide_vision_start_us(1);
+        for (int k = 0; k < 35; ++k) {
+            float t_s = (float)(tp - guide_vision_start_us(1)) * 1e-6f;
+            gp.dt_us = 20000u;
+            gp.since_trigger_us = tp;
+            gp.los_horiz_deg = 0.0f;
+            gp.los_el_deg = -30.0f + ld_ballistic * (t_s - 0.68f);
+            guide_step(&gp);
+            if (tp < GUIDE_PITCH_START_US) assert(gp.w10[0] == 0 && fabsf(gp.w_ref_pitch) < 1e-5f);
+            tp += 20000u;
+        }
+        assert(fabsf(gp.w_ref_pitch - (2.0f * ld_ballistic)) < 0.5f);
+
+        /* 偏低（λ̇_el = -5 °/s，比弹道抛物线高 +13 °/s）-> 强抬头修正 */
+        guide_reset(&gp);
+        gp.los_inertial_valid = 1; gp.found = 1; gp.area_px2 = 20.0f;
+        tp = guide_vision_start_us(1);
+        for (int k = 0; k < 35; ++k) {
+            float t_s = (float)(tp - guide_vision_start_us(1)) * 1e-6f;
+            gp.dt_us = 20000u; gp.since_trigger_us = tp;
+            gp.los_el_deg = -30.0f - 5.0f * (t_s - 0.68f);
+            guide_step(&gp);
+            tp += 20000u;
+        }
+        assert(gp.w_ref_pitch > 80.0f && gp.w10[0] > 800);
+
+        /* 偏高（λ̇_el = -28 °/s，比弹道抛物线低 -10 °/s）-> 强低头修正 */
+        guide_reset(&gp);
+        gp.los_inertial_valid = 1; gp.found = 1; gp.area_px2 = 20.0f;
+        tp = guide_vision_start_us(1);
+        for (int k = 0; k < 35; ++k) {
+            float t_s = (float)(tp - guide_vision_start_us(1)) * 1e-6f;
+            gp.dt_us = 20000u; gp.since_trigger_us = tp;
+            gp.los_el_deg = -30.0f - 28.0f * (t_s - 0.68f);
+            guide_step(&gp);
+            tp += 20000u;
+        }
+        assert(gp.w_ref_pitch < -120.0f && gp.w10[0] < -1200);
+    }
 
     /* 3) F103 方案 A 偏航过载控制律定点精度、前馈门控、符号 [+u, -u, -u, +u] 与零滚转耦合 */
     /* 前馈开启：ay_cmd=+2.0 m/s², ay_filt=+1.0 m/s², r=0 -> u = 14*2 + 22*(2-1) = 28 + 22 = +50 µs */
