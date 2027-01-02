@@ -842,7 +842,7 @@ static void write_profile_info(FIL *info)
     unsigned pn_q = (unsigned)(GUIDE_PN_KF_Q_ACC + 0.5f);
     unsigned pn_r1000 = (unsigned)(GUIDE_PN_KF_R_DEG2 * 1000.0f + 0.5f);
     n = snprintf(text, sizeof(text),
-        "曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
+        "相机：%s；曝光：固定目标=%lu us；整数行=%lu；配置时长=%lu ns；曝光/增益回读通过=%lu；固定增益=%lu/16倍。\r\n"
         "RGB识别：G>=%u；2G-R-B>=%u；G-max(R,B)>=%u；原始绿色>=%u；最大面积=%u；封闭填孔=%u。\r\n"
         "绿色或中值支持不足%u像素时，绿色峰值须过信噪比；最多连续漏%u帧时，距上次命中>%u像素拒绝。\r\n"
         "TIMING诊断v1：命中记实际选中域，漏检记原始绿点最多的拒绝域；各类拒绝计数仅含最终搜索，255表示至少255。\r\n"
@@ -852,9 +852,10 @@ static void write_profile_info(FIL *info)
         "飞行静默写卡：%lu ms（0~%lu ms 零写卡优先50Hz导引，出膛即RAM缓冲录像）；DLG峰值=%lu/%lu B（期中刷盘=%u）；VIDEO缓冲=%u帧 %lu/%lu B（跳过=%u）；DETECT峰值=%lu/%lu B（丢行=%u）。\r\n"
         "DETECT：路径0未检出、1中值支持充足、2弱候选；RGB为弱候选绿色峰值，未检出时记被拦截的最亮样本，未测为0。\r\n"
         "ROI：上帧外接矩形中心不变，宽高1.5倍向外取整，左右各至少扩%u像素、上下各至少扩%u像素后裁到图像边界；丢失/内部触边当帧回退全图。\r\n",
-        (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
-        (unsigned long)DART_CAMERA_EXPOSURE_NS,(unsigned long)camera_exposure_verified,
-        (unsigned long)DART_CAMERA_GAIN_RAW,
+        camera_sensor_name(camera_detected_sensor()),
+        (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)camera_exposure_lines_active(),
+        (unsigned long)camera_exposure_ns_active(),(unsigned long)camera_exposure_verified,
+        (unsigned long)camera_gain_q4_active(),
         DART_DET_G_MIN,2*DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_SMALL_AREA_MIN,DART_DET_AREA_MAX,
         DART_DET_FILL_HOLES,DART_DET_AREA_MIN,DART_DET_KEEP_MISSES,DART_DET_SMALL_JUMP_PX,
         DART_DET_SNR_DELTA,DART_DET_SNR_K,DART_DET_SNR_SIGMA_FLOOR,DART_DET_ASPECT_MAX,
@@ -1150,10 +1151,12 @@ static void prepare_session(uint32_t token, unsigned auto_mode, unsigned use_cam
             (unsigned long)guide_vision_start_us(automatic), (unsigned long)GUIDE_START_US, automatic,
             (unsigned)GUIDE_YAW_MODE);
         log_event(config);
+        snprintf(config,sizeof(config),"CAM sensor=%s",camera_sensor_name(camera_detected_sensor()));
+        log_event(config);
         snprintf(config,sizeof(config),"EXP us=%lu lines=%lu raw=%lu verify=%lu gain_q4=%lu",
-            (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)DART_CAMERA_EXPOSURE_LINES,
-            (unsigned long)DART_CAMERA_EXPOSURE_RAW,(unsigned long)camera_exposure_verified,
-            (unsigned long)DART_CAMERA_GAIN_RAW);
+            (unsigned long)DART_CAMERA_EXPOSURE_US,(unsigned long)camera_exposure_lines_active(),
+            (unsigned long)camera_exposure_raw_active(),(unsigned long)camera_exposure_verified,
+            (unsigned long)camera_gain_q4_active());
         log_event(config);
         snprintf(config,sizeof(config),"RGB g=%u excess=%u margin=%u area=%u..%u pad_x=%u pad_y=%u fill=%u",
             DART_DET_G_MIN,DART_DET_GREEN_EXCESS_MIN,DART_DET_GREEN_MARGIN,DART_DET_AREA_MIN,DART_DET_AREA_MAX,
@@ -1177,7 +1180,8 @@ fail:
 static void status(void)
 {
     /* 每个串口包最多80字节；版本号独立于计数，避免长计数截断状态。 */
-    reply("DART H750 v=" DART_RECORDING_VERSION " state=%s sd=%u", state_names[state], board_sd_ready());
+    reply("DART H750 v=" DART_RECORDING_VERSION " state=%s sd=%u cam=%s",
+          state_names[state], board_sd_ready(), camera_sensor_name(camera_detected_sensor()));
     reply("RECORD frames=%lu imu=%lu", (unsigned long)saved_frames, (unsigned long)saved_imu);
     reply("AUTO threshold=%umg hold=%ums duration=%us fired=%u disabled=%u",
           DART_AUTO_THRESHOLD_MG, DART_AUTO_HOLD_US / 1000u, DART_AUTO_DURATION_US / 1000000u, auto_fired, auto_disabled);
@@ -1210,9 +1214,12 @@ static void command(char *text)
         if (state == PREPARING || state == ARMED) cancel_preparation();
         auto_disabled = 1; prepare_session(token, 0, strncmp(text, "LOG ", 4) != 0);
     } else if (!strcmp(text, "CAM ID") && state != RECORDING && state != PREPARING && state != ARMED && !usb_tf_connected()) camera_command("ID");
+    else if (!strcmp(text, "CAM SIGNAL") && state != RECORDING && state != PREPARING && state != ARMED && !usb_tf_connected()) camera_command("SIGNAL");
     else if (!strcmp(text, "CAM TIMING") && state != RECORDING && state != PREPARING && state != ARMED && !usb_tf_connected()) camera_timing();
     else if (!strcmp(text, "CAM INIT") && state != RECORDING && state != PREPARING && state != ARMED && !usb_tf_connected()) {
-        int result = camera_configure(); reply("CAM CONFIG result=%d", result); if (!result) camera_timing();
+        int result = camera_configure();
+        reply("CAM CONFIG result=%d sensor=%s", result, camera_sensor_name(camera_detected_sensor()));
+        if (!result) camera_timing();
     }
     else if (!strcmp(text, "DISK") && state != RECORDING && state != SAVING && state != PREPARING && !usb_tf_connected()) {
         uint32_t d[13];

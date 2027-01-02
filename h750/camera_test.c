@@ -1,7 +1,8 @@
-/* Board-specific electrical camera test, not a flight/vision application.
- * SCCB PB8/PB9, XCLK PA8, RESET PA10, PWDN PD7 (physical H750 pin 88).
+/* Board-specific electrical camera driver supporting both OV5640 and OV7725.
+ * SCCB PB8/PB9 (bit-banged true SCCB with STOP between write and read phases),
+ * XCLK PA8 (24MHz MCO1), RESET PA10 (active low), PWDN PD7 (active high).
  * ST OV5640 BSP component retained unmodified in ../vendor.
- * DMA buffer is AXI SRAM, never DTCM. Caches remain disabled in this test.
+ * DMA buffer is AXI SRAM, never DTCM. Caches remain disabled for DMA buffers.
  */
 #include "stm32h7xx_hal.h"
 #include "ov5640.h"
@@ -18,9 +19,14 @@ static OV5640_Object_t sensor;
 static DCMI_HandleTypeDef dcmi;
 static DMA_HandleTypeDef dma;
 #define pixels (camera_workspace)
-static uint32_t width=160,height=120,valid_bytes,frame_crc,frame_number,probed,initialized,clock_mhz=24;
+static uint32_t probed,initialized,clock_mhz=24;
+static camera_sensor_t detected_sensor=CAM_SENSOR_NONE;
 static uint32_t bus_errors,last_reg,last_phase;
-static volatile uint32_t frame_event,capture_error,dma_complete;
+static volatile uint32_t frame_event,capture_error;
+#ifdef DART_CAMERA_BENCH_CLI
+static uint32_t width=160,height=120,valid_bytes,frame_crc,frame_number;
+static volatile uint32_t dma_complete;
+#endif
 
 static void say(const char *fmt,...) {
     char s[120]; va_list ap; va_start(ap,fmt); vsnprintf(s,sizeof(s),fmt,ap); va_end(ap); bench_puts(s);
@@ -56,6 +62,8 @@ static int receive(uint8_t *v,unsigned nack) {
     sda(nack);if(scl(1))return -1;(void)scl(0);sda(1);return 0;
 }
 static int fail(uint32_t phase) {last_phase=phase;++bus_errors;stop();return -1;}
+
+/* 16-bit register SCCB (OV5640, 8-bit addr 0x78). */
 static int32_t bus_write(uint16_t addr,uint16_t reg,uint8_t *d,uint16_t n) {
     last_reg=reg;
     if(start())return fail(1);
@@ -80,10 +88,49 @@ static int32_t bus_read(uint16_t addr,uint16_t reg,uint8_t *d,uint16_t n) {
     for(unsigned i=0;i<n;i++)if(receive(&d[i],i+1==n))return fail(8);
     stop();last_phase=0;return 0;
 }
+
+/* 8-bit register SCCB (OV7725, 8-bit addr 0x42): STOP required between write and read phases. */
+static int32_t bus_write8(uint8_t addr,uint8_t reg,const uint8_t *d,uint16_t n) {
+    last_reg=reg;
+    if(start())return fail(1);
+    if(send(addr))return fail(2);
+    if(send(reg))return fail(4);
+    for(unsigned i=0;i<n;i++)if(send(d[i]))return fail(5);
+    stop();last_phase=0;
+    /* OV7725 COM7(0x12) soft reset requires >=1ms settling time. */
+    if(reg==0x12 && n && (d[0]&0x80)) HAL_Delay(10);
+    return 0;
+}
+static int32_t bus_read8(uint8_t addr,uint8_t reg,uint8_t *d,uint16_t n) {
+    last_reg=reg;
+    if(start())return fail(1);
+    if(send(addr))return fail(2);
+    if(send(reg))return fail(4);
+    stop();us(5);
+    if(start())return fail(6);
+    if(send((uint8_t)(addr|1)))return fail(7);
+    for(unsigned i=0;i<n;i++)if(receive(&d[i],i+1==n))return fail(8);
+    stop();last_phase=0;return 0;
+}
+
+static int probe_rd16(uint8_t addr,uint16_t reg) {uint8_t v;return bus_read(addr,reg,&v,1)?-1:(int)v;}
+static int probe_wr16(uint8_t addr,uint16_t reg,uint8_t v) {return bus_write(addr,reg,&v,1);}
+static int probe_rd8(uint8_t addr,uint8_t reg) {uint8_t v;return bus_read8(addr,reg,&v,1)?-1:(int)v;}
+static int probe_wr8(uint8_t addr,uint8_t reg,uint8_t v) {return bus_write8(addr,reg,&v,1);}
+static void probe_reset_errors(void) {bus_errors=0;last_phase=0;}
+
 static int32_t nothing(void) {return 0;}
 static int32_t ticks(void) {return (int32_t)HAL_GetTick();}
-static int rd(uint16_t reg) {uint8_t v;if(bus_read(0x78,reg,&v,1))return -1;return v;}
-static int wr(uint16_t reg,uint8_t v) {return bus_write(0x78,reg,&v,1);}
+static int rd(uint16_t reg) {
+    if(detected_sensor==CAM_SENSOR_OV5640) return probe_rd16(DART_CAM_ADDR_OV5640,reg);
+    if(detected_sensor==CAM_SENSOR_OV7725) return probe_rd8(DART_CAM_ADDR_OV7725,(uint8_t)reg);
+    return -1;
+}
+static int wr(uint16_t reg,uint8_t v) {
+    if(detected_sensor==CAM_SENSOR_OV5640) return probe_wr16(DART_CAM_ADDR_OV5640,reg,v);
+    if(detected_sensor==CAM_SENSOR_OV7725) return probe_wr8(DART_CAM_ADDR_OV7725,(uint8_t)reg,v);
+    return -1;
+}
 
 static void clock_set(uint32_t mhz) {
     /* PLL1Q is 48MHz. MCO1 /2 -> 24MHz or /4 -> 12MHz. */
@@ -105,28 +152,24 @@ static void gpio_init(void) {
     if(!(GPIOB->IDR&GPIO_PIN_9)) {for(unsigned i=0;i<9;i++){(void)scl(0);(void)scl(1);}stop();}
 }
 static void probe(unsigned check_rw) {
-    initialized=probed=valid_bytes=0;bus_errors=0;gpio_init();
+    initialized=probed=0;detected_sensor=CAM_SENSOR_NONE;bus_errors=0;last_phase=0;
+    gpio_init();
     say("CAM BUS scl=%lu sda=%lu xclk=%lu reset=1 pwdn=0\r\n",(GPIOB->IDR>>8)&1UL,(GPIOB->IDR>>9)&1UL,(unsigned long)clock_mhz);
-    unsigned good=0;
-    for(unsigned i=0;i<10;i++) {
-        int hi=rd(0x300A),lo=rd(0x300B);
-        if(hi==0x56&&lo==0x40)good++;
-        say("CAM ID n=%u hi=%d lo=%d valid=%u err=%lu phase=%lu\r\n",i,hi,lo,hi==0x56&&lo==0x40,(unsigned long)bus_errors,(unsigned long)last_phase);
-        HAL_Delay(5);
-    }
-    int old=-1,test=-1,back=-1,write_ok=0;
-    if(good==10) {
-        if(check_rw) {
-            old=rd(0x503D);
-            if(old>=0 && !wr(0x503D,(uint8_t)(old^0x80))) {
-                test=rd(0x503D);(void)wr(0x503D,(uint8_t)old);back=rd(0x503D);
-                write_ok=test==(old^0x80)&&back==old;
-            }
-        }
-        probed=1;
-    }
-    say("CAM REGTEST requested=%u old=%d test=%d restored=%d ok=%d\r\n",check_rw,old,test,back,write_ok);
-    say("CAM PROBE END ids=%u/10 rw=%d errors=%lu\r\n",good,write_ok,(unsigned long)bus_errors);
+    static const camera_probe_ops_t ops={
+        .read16=probe_rd16,.write16=probe_wr16,
+        .read8=probe_rd8,.write8=probe_wr8,
+        .delay_ms=HAL_Delay,.reset_errors=probe_reset_errors,
+    };
+    camera_probe_result_t res;
+    detected_sensor=camera_probe_detect(&ops,10u,check_rw,&res);
+    probed=(detected_sensor!=CAM_SENSOR_NONE);
+    say("CAM SENSOR model=%s ids=%u/%u hi=%d lo=%d mid=%d/%d err=%lu phase=%lu\r\n",
+        camera_sensor_name(detected_sensor),res.id_matches,res.id_attempts,
+        res.id_hi,res.id_lo,res.mid_hi,res.mid_lo,(unsigned long)bus_errors,(unsigned long)last_phase);
+    say("CAM REGTEST requested=%u old=%d test=%d restored=%d ok=%d\r\n",
+        check_rw,res.rw_old,res.rw_test,res.rw_back,res.rw_ok);
+    say("CAM PROBE END sensor=%s ids=%u/10 rw=%d errors=%lu\r\n",
+        camera_sensor_name(detected_sensor),res.id_matches,res.rw_ok,(unsigned long)bus_errors);
 }
 
 void HAL_DCMI_MspInit(DCMI_HandleTypeDef *h) {
@@ -172,14 +215,12 @@ static void dcmi_init(unsigned polarity) {
     dcmi.Init.ByteSelectStart=DCMI_OEBS_ODD;dcmi.Init.LineSelectMode=DCMI_LSM_ALL;
     dcmi.Init.LineSelectStart=DCMI_OELS_ODD;(void)HAL_DCMI_Init(&dcmi);
 }
-static uint32_t crc32(const uint8_t *d,uint32_t n) {
-    uint32_t crc=0xffffffffU;for(uint32_t i=0;i<n;i++) {crc^=d[i];for(unsigned b=0;b<8;b++)crc=(crc>>1)^((crc&1)?0xEDB88320U:0);}
-    return ~crc;
-}
-static void init(unsigned res) {
-    if(!probed){say("CAM INIT REJECT need_successful_PROBE\r\n");return;}
-    initialized=valid_bytes=0;memset(&sensor,0,sizeof(sensor));
-    OV5640_IO_t io={0};io.Init=nothing;io.DeInit=nothing;io.Address=0x78;io.WriteReg=bus_write;io.ReadReg=bus_read;io.GetTick=ticks;
+
+static void init_ov5640(unsigned res) {
+    if(!probed||detected_sensor!=CAM_SENSOR_OV5640){say("CAM INIT REJECT need_OV5640_PROBE\r\n");return;}
+    initialized=0;memset(&sensor,0,sizeof(sensor));
+    OV5640_IO_t io={0};io.Init=nothing;io.DeInit=nothing;io.Address=DART_CAM_ADDR_OV5640;
+    io.WriteReg=bus_write;io.ReadReg=bus_read;io.GetTick=ticks;
     int ret=OV5640_RegisterBusIO(&sensor,&io);
     if(!ret)ret=OV5640_Init(&sensor,res?OV5640_R320x240:OV5640_R160x120,OV5640_RGB565);
     if(!ret)ret=OV5640_SetPCLK(&sensor,OV5640_PCLK_7M);
@@ -188,15 +229,40 @@ static void init(unsigned res) {
      */
     if(!ret)ret=wr(0x4740,0x23);
     if(!ret)ret=OV5640_Start(&sensor);
-    if(!ret){initialized=1;width=res?320:160;height=res?240:120;dcmi_init(0);}
+    if(!ret){initialized=1;dcmi_init(0);}
+#ifdef DART_CAMERA_BENCH_CLI
+    if(!ret){width=res?320:160;height=res?240:120;}
+#endif
     HAL_Delay(500);
-    say("CAM INIT result=%d w=%lu h=%lu errors=%lu last=%04lX phase=%lu\r\n",ret,(unsigned long)width,(unsigned long)height,(unsigned long)bus_errors,(unsigned long)last_reg,(unsigned long)last_phase);
+    say("CAM INIT sensor=OV5640 result=%d errors=%lu last=%04lX phase=%lu\r\n",
+        ret,(unsigned long)bus_errors,(unsigned long)last_reg,(unsigned long)last_phase);
+}
+
+static void signals(void) {
+    uint32_t p=0,h=0,v=0,old=0,first=1,begin=HAL_GetTick(),seen_or=0,seen_and=7;
+    uint32_t total=0,ph=0,hh=0,vh=0,counts[4]={0};uint8_t ors[4]={0},ands[4]={255,255,255,255};
+    while(HAL_GetTick()-begin<200) {
+        uint32_t a=GPIOA->IDR,b=GPIOB->IDR,c=GPIOC->IDR,e=GPIOE->IDR;
+        uint32_t s=((a>>6)&1)|(((a>>4)&1)<<1)|(((b>>7)&1)<<2);
+        total++;ph+=(s&1)!=0;hh+=(s&2)!=0;vh+=(s&4)!=0;
+        unsigned hv=s>>1;uint8_t d=(uint8_t)(((c>>6)&3)|((e&3)<<2)|((e&16))|((b&64)>>1)|((e&32)<<1)|((e&64)<<1));
+        counts[hv]++;ors[hv]|=d;ands[hv]&=d;
+        seen_or|=s;seen_and&=s;
+        if(!first){uint32_t change=s^old;p+=(change&1)!=0;h+=(change&2)!=0;v+=(change&4)!=0;}
+        old=s;first=0;
+    }
+    say("CAM SIGNAL sample_ms=200 pclk_edges=%lu href_edges=%lu vsync_edges=%lu or=%lX and=%lX\r\n",(unsigned long)p,(unsigned long)h,(unsigned long)v,(unsigned long)seen_or,(unsigned long)seen_and);
+    say("CAM LEVEL n=%lu pclk_hi=%lu href_hi=%lu vsync_hi=%lu\r\n",(unsigned long)total,(unsigned long)ph,(unsigned long)hh,(unsigned long)vh);
+    for(unsigned i=0;i<4;i++)say("CAM DATASTATE hv=%u n=%lu or=%02X and=%02X changed=%02X\r\n",i,(unsigned long)counts[i],ors[i],ands[i],ors[i]^ands[i]);
+}
+
+#ifdef DART_CAMERA_BENCH_CLI
+static uint32_t crc32(const uint8_t *d,uint32_t n) {
+    uint32_t crc=0xffffffffU;for(uint32_t i=0;i<n;i++) {crc^=d[i];for(unsigned b=0;b<8;b++)crc=(crc>>1)^((crc&1)?0xEDB88320U:0);}
+    return ~crc;
 }
 static void captured(DMA_HandleTypeDef *h) {
     if(((DMA_Stream_TypeDef *)h->Instance)->NDTR!=0)return;
-    /* Freeze exactly the programmed image bytes before FIFO can overrun when
-     * a NORMAL DMA stream stops. Do not wait for a later frame interrupt.
-     */
     DCMI->CR&=~(DCMI_CR_CAPTURE|DCMI_CR_ENABLE);
     __DSB();dma_complete=1;
 }
@@ -222,26 +288,9 @@ static void snapshot(unsigned polarity,unsigned verbose) {
     if(!verbose)return;
     say("CAM SNAP n=%lu ok=%lu bytes=%lu crc=%08lX ms=%lu pol=%u\r\n",(unsigned long)frame_number,(unsigned long)(valid_bytes!=0),(unsigned long)valid_bytes,(unsigned long)frame_crc,(unsigned long)(HAL_GetTick()-begin),polarity);
     say("CAM DMA ret=%d frames=%lu err=%08lX dmaerr=%08lX left=%lu ris=%08lX\r\n",ret,(unsigned long)frame_event,(unsigned long)(capture_error|derr),(unsigned long)dmaerr,(unsigned long)ndtr,(unsigned long)ris);
-    say("CAM COMPLETE dma=%lu polreg=%02X crop_w=%lu crop_h=%lu\r\n",(unsigned long)done_before_stop,rd(0x4740),(unsigned long)(width*2),(unsigned long)height);
+    say("CAM COMPLETE dma=%lu crop_w=%lu crop_h=%lu\r\n",(unsigned long)done_before_stop,(unsigned long)(width*2),(unsigned long)height);
     say("CAM BITS or=%02X and=%02X changed=%02X\r\n",bits_or,bits_and,bits_or^bits_and);
     say("CAM SNAP END\r\n");
-}
-static void signals(void) {
-    uint32_t p=0,h=0,v=0,old=0,first=1,begin=HAL_GetTick(),seen_or=0,seen_and=7;
-    uint32_t total=0,ph=0,hh=0,vh=0,counts[4]={0};uint8_t ors[4]={0},ands[4]={255,255,255,255};
-    while(HAL_GetTick()-begin<200) {
-        uint32_t a=GPIOA->IDR,b=GPIOB->IDR,c=GPIOC->IDR,e=GPIOE->IDR;
-        uint32_t s=((a>>6)&1)|(((a>>4)&1)<<1)|(((b>>7)&1)<<2);
-        total++;ph+=(s&1)!=0;hh+=(s&2)!=0;vh+=(s&4)!=0;
-        unsigned hv=s>>1;uint8_t d=(uint8_t)(((c>>6)&3)|((e&3)<<2)|((e&16))|((b&64)>>1)|((e&32)<<1)|((e&64)<<1));
-        counts[hv]++;ors[hv]|=d;ands[hv]&=d;
-        seen_or|=s;seen_and&=s;
-        if(!first){uint32_t change=s^old;p+=(change&1)!=0;h+=(change&2)!=0;v+=(change&4)!=0;}
-        old=s;first=0;
-    }
-    say("CAM SIGNAL sample_ms=200 pclk_edges=%lu href_edges=%lu vsync_edges=%lu or=%lX and=%lX\r\n",(unsigned long)p,(unsigned long)h,(unsigned long)v,(unsigned long)seen_or,(unsigned long)seen_and);
-    say("CAM LEVEL n=%lu pclk_hi=%lu href_hi=%lu vsync_hi=%lu\r\n",(unsigned long)total,(unsigned long)ph,(unsigned long)hh,(unsigned long)vh);
-    for(unsigned i=0;i<4;i++)say("CAM DATASTATE hv=%u n=%lu or=%02X and=%02X changed=%02X\r\n",i,(unsigned long)counts[i],ors[i],ands[i],ors[i]^ands[i]);
 }
 static void dump(void) {
     if(!valid_bytes){say("CAM DUMP REJECT no_valid_snapshot\r\n");return;}
@@ -255,37 +304,8 @@ static void dump(void) {
     }
     say("CAM IMAGE END n=%lu crc=%08lX\r\n",(unsigned long)frame_number,(unsigned long)frame_crc);
 }
-void camera_command(const char *cmd) {
-    if(!strcmp(cmd,"ID"))probe(0);
-    else if(!strcmp(cmd,"PROBE"))probe(1);
-    else if(!strcmp(cmd,"INIT"))init(0);
-    else if(!strcmp(cmd,"INIT320"))init(1);
-    else if(!strncmp(cmd,"SNAP",4))snapshot(cmd[4]?((unsigned)strtoul(cmd+4,NULL,10)&7):6,1);
-    else if(!strncmp(cmd,"VIDEO ",6)&&strlen(cmd)==12) {
-        unsigned t=0;int valid=1;
-        for(unsigned i=6;i<12;i++) {
-            unsigned c=(unsigned char)cmd[i];
-            if(c>='0'&&c<='9')c-='0';else if(c>='A'&&c<='F')c=c-'A'+10;else {valid=0;break;}
-            t=(t<<4)|c;
-        }
-        (void)t;(void)valid;
-        say("CAM VIDEO use unified START command\r\n");
-    }
-    else if(!strcmp(cmd,"SIGNAL"))signals();
-    else if(!strcmp(cmd,"DUMP"))dump();
-    else if(!strcmp(cmd,"BARS ON")||!strcmp(cmd,"BARS OFF")) {
-        int ret=initialized?OV5640_ColorbarModeConfig(&sensor,cmd[5]=='O'&&cmd[6]=='N'?COLORBAR_MODE_ENABLE:COLORBAR_MODE_DISABLE):-1;
-        HAL_Delay(200);say("CAM BARS result=%d\r\n",ret);
-    }
-    else if(!strcmp(cmd,"CLK12")) {if(probed)clock_set(12);else clock_mhz=12;say("CAM CLOCK MHz=12\r\n");}
-    else if(!strcmp(cmd,"CLK24")) {if(probed)clock_set(24);else clock_mhz=24;say("CAM CLOCK MHz=24\r\n");}
-    else if(!strncmp(cmd,"REG ",4)) {unsigned r=(unsigned)strtoul(cmd+4,NULL,16);say("CAM REG addr=%04X value=%d\r\n",r,probed?rd((uint16_t)r):-1);}
-    else say("CAM COMMANDS PROBE INIT INIT320 BARS ON/OFF SNAP[0..7] SIGNAL DUMP REG CLK12/24\r\n");
-    say("CAM COMMAND END\r\n");
-}
-
 int camera_video_prepare(unsigned *w,unsigned *h) {
-    if(!initialized)return -1;
+    if(!initialized||detected_sensor!=CAM_SENSOR_OV5640)return -1;
     if(OV5640_ColorbarModeConfig(&sensor,COLORBAR_MODE_DISABLE))return -1;
     HAL_Delay(300);*w=width;*h=height;return 0;
 }
@@ -294,10 +314,44 @@ int camera_video_frame(const unsigned char **data,unsigned *bytes) {
     if(!valid_bytes)return -1;
     *data=pixels;*bytes=valid_bytes;return 0;
 }
+#endif
+
+void camera_command(const char *cmd) {
+    if(!strcmp(cmd,"ID"))probe(0);
+    else if(!strcmp(cmd,"PROBE"))probe(1);
+    else if(!strcmp(cmd,"SIGNAL"))signals();
+    else if(!strcmp(cmd,"CLK12")) {if(probed)clock_set(12);else clock_mhz=12;say("CAM CLOCK MHz=12\r\n");}
+    else if(!strcmp(cmd,"CLK24")) {if(probed)clock_set(24);else clock_mhz=24;say("CAM CLOCK MHz=24\r\n");}
+    else if(!strncmp(cmd,"REG ",4)) {unsigned r=(unsigned)strtoul(cmd+4,NULL,16);say("CAM REG sensor=%s addr=%04X value=%d\r\n",camera_sensor_name(detected_sensor),r,probed?rd((uint16_t)r):-1);}
+#ifdef DART_CAMERA_BENCH_CLI
+    else if(!strcmp(cmd,"INIT"))init_ov5640(0);
+    else if(!strcmp(cmd,"INIT320"))init_ov5640(1);
+    else if(!strncmp(cmd,"SNAP",4))snapshot(cmd[4]?((unsigned)strtoul(cmd+4,NULL,10)&7):6,1);
+    else if(!strcmp(cmd,"DUMP"))dump();
+    else if(!strcmp(cmd,"BARS ON")||!strcmp(cmd,"BARS OFF")) {
+        int ret=(initialized&&detected_sensor==CAM_SENSOR_OV5640)?OV5640_ColorbarModeConfig(&sensor,cmd[5]=='O'&&cmd[6]=='N'?COLORBAR_MODE_ENABLE:COLORBAR_MODE_DISABLE):-1;
+        HAL_Delay(200);say("CAM BARS result=%d\r\n",ret);
+    }
+#endif
+    else say("CAM COMMANDS ID PROBE SIGNAL REG CLK12/24\r\n");
+    say("CAM COMMAND END\r\n");
+}
 
 /* Shared electrical setup; perf owns workspace only while the old capture is idle. */
-/* 正式录像固定24MHz，避免此前CAM CLK12调试命令改变3ms曝光换算。 */
-int camera_perf_base(void) {clock_mhz=24;probe(1);if(!probed)return -1;init(0);return initialized?0:-1;}
+/* 正式录像固定24MHz，避免此前CAM CLK12调试命令改变曝光换算。 */
+int camera_perf_base(void) {
+    clock_mhz=24;probe(1);
+    if(!probed||detected_sensor==CAM_SENSOR_NONE)return -1;
+    if(detected_sensor==CAM_SENSOR_OV5640) {init_ov5640(0);return initialized?0:-1;}
+    if(detected_sensor==CAM_SENSOR_OV7725) {initialized=1;dcmi_init(2);return 0;}
+    return -1;
+}
+camera_sensor_t camera_detected_sensor(void) {return detected_sensor;}
 int camera_read_register(unsigned r) {return rd((uint16_t)r);}
 int camera_write_register(unsigned r,unsigned v) {return wr((uint16_t)r,(uint8_t)v);}
-void camera_perf_bus(void) {dcmi_init(6);HAL_NVIC_DisableIRQ(DMA2_Stream1_IRQn);HAL_NVIC_DisableIRQ(DCMI_IRQn);(void)HAL_DMA_DeInit(&dma);}
+void camera_perf_bus(void) {
+    /* OV5640: polarity 6 (PCK rising, VS low, HS high); OV7725: polarity 2 (PCK rising, VS low, HS low). */
+    dcmi_init(detected_sensor==CAM_SENSOR_OV7725?2u:6u);
+    HAL_NVIC_DisableIRQ(DMA2_Stream1_IRQn);HAL_NVIC_DisableIRQ(DCMI_IRQn);
+    (void)HAL_DMA_DeInit(&dma);
+}
