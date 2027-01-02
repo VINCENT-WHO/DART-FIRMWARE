@@ -18,7 +18,7 @@
  */
 
 #define GUIDE_START_US      800000u    /* 触发后 0.8 s 接管偏航（滚转收敛更充分） */
-#define GUIDE_PITCH_START_US 1300000u  /* 触发后 1.3 s 接管俯仰 PN-Rate（0.70 s 起同步预热 KF2，之前俯仰零输出） */
+#define GUIDE_PITCH_START_US 800000u   /* 触发后 0.8 s 与偏航同步接管俯仰 PN-Rate（0.70 s 起同步预热 KF2） */
 #define GUIDE_VISION_LEAD_US 100000u   /* 自动录像：识别与视觉滤波提前 0.1 s 启动（0.70 s 预热） */
 #define GUIDE_SD_QUIET_US   1900000u   /* 自动飞行前 1.90 s 静默写卡（全程 RAM 缓冲、跳 JPEG/AVI），零阻塞保障 50 Hz 导引 */
 #define GUIDE_TIMEOUT_US    100000u    /* 上位机 100 ms 没收到新指令就退出 */

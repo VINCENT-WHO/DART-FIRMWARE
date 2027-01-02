@@ -83,8 +83,9 @@ static void test_guidance_kf_and_range(void)
     assert(response > 0.8f && response < 1.3f);
     assert(g.w10[0] == lroundf(fmaxf(fminf(g.w_ref_pitch, GUIDE_W_MAX_DPS), -GUIDE_W_MAX_DPS) * 10.0f));
 #else
-    /* PN 模式 1.30 s 前俯仰保持静默；10° 突变经 3 帧残差拒收后在第 3 帧重锚至 10°。 */
-    assert(g.w_ref_pitch == 0.0f && g.w10[0] == 0);
+    /* PN 模式：未到 GUIDE_PITCH_START_US 时俯仰保持静默；10° 突变经 3 帧残差拒收后在第 3 帧重锚至 10°。 */
+    if (g.since_trigger_us - 25000u < GUIDE_PITCH_START_US)
+        assert(g.w_ref_pitch == 0.0f && g.w10[0] == 0);
     assert(fabsf(g.lam_hat_deg - 10.0f) < 0.5f);
 #endif
 
@@ -98,7 +99,7 @@ static void test_guidance_kf_and_range(void)
         assert(g.w10[0] == held_wp);
 #else
         (void)held_wp;
-        assert(g.w10[0] == 0);
+        if (g.since_trigger_us < GUIDE_PITCH_START_US) assert(g.w10[0] == 0);
 #endif
         g.since_trigger_us += 25000u;
     }

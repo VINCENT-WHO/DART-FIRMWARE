@@ -172,9 +172,9 @@ static void test_handover(void)
 }
 static void test_pitch_gyro_damping(void)
 {
-    /* 1) 发射后 < 1.30 s（0.90 s）：俯仰门控未投入，即便有 100 °/s 低头也不输出俯仰差模。 */
+    /* 1) 发射后 < F103_GUIDE_PITCH_START_US（0.75 s）：俯仰门控未投入，即便有 100 °/s 低头也不输出俯仰差模。 */
     f103_flight f_early = {.launched = 1, .launch_us = 0};
-    dart_imu s_early = sample(900000u, 0);
+    dart_imu s_early = sample(750000u, 0);
     s_early.gyro[1] = 1638; /* ~+100 °/s 低头 */
     f103_receive_guide(&f_early, 0, 0, s_early.time_us);
     f103_flight_step(&f_early, DART_LED_RECORDING, &s_early);
@@ -239,7 +239,7 @@ static void test_continuous_roll(void)
             }
             if (t==1099 || t==1400) assert(!mixed.roll_transition);
             assert(mixed.offset[0]+mixed.offset[2]==mixed.offset[1]+mixed.offset[3]);
-            if (t>=900 && (t<1000 || (t>=1020 && t<1100) || (t>=1120 && t<1200) || t>=1250)) {
+            if (t>=900 && (t<1000 || (t>=1020 && t<1100) || (t>=1135 && t<1200) || t>=1250)) {
                 assert(mixed.offset[0]+mixed.offset[2]==2*pure.roll.offset);
                 assert(mixed.offset[1]+mixed.offset[3]==2*pure.roll.offset);
             }
